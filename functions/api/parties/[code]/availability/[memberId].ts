@@ -1,7 +1,9 @@
 import {
   appendRow,
   findRowIndexById,
+  getValues,
   requirePartyAccess,
+  resolveCallerIdentity,
   updateRange,
 } from '../../../_lib/sheets';
 import { errorResponse, jsonResponse, type Env } from '../../../_lib/types';
@@ -17,6 +19,23 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
   const memberId = String(params.memberId ?? '');
   const access = await requirePartyAccess(request, env, code);
   if ('challenge' in access) return access.challenge;
+
+  const caller = await resolveCallerIdentity(request, env);
+  if (!caller) {
+    return errorResponse('Identity required to save availability', 401);
+  }
+
+  // Enforce that callers can only update their own availability (or Host can manage)
+  const memberRows = await getValues(env, access.master.spreadsheetId, 'Members!A2:H');
+  const targetRow = memberRows.find((r) => r[0] === memberId && r[5] !== 'false');
+  if (!targetRow) {
+    return errorResponse('Member not found', 404);
+  }
+  const storedAuthKey = targetRow[7] ?? '';
+  const isHostCaller = caller.googleUser?.sub === access.master.hostSub;
+  if (storedAuthKey && storedAuthKey !== caller.authKey && !isHostCaller) {
+    return errorResponse('You can only edit your own availability', 403);
+  }
 
   let body: { dates?: string[] };
   try {

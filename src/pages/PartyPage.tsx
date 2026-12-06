@@ -29,10 +29,8 @@ import { SettleTab } from '@/components/settlement/SettleTab';
 import { useI18n } from '@/i18n';
 import {
   apiClient,
-  getSavedMemberId,
   getSavedPasscode,
   recordRecentParty,
-  saveMemberId,
   savePasscode,
 } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
@@ -57,9 +55,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   const [challenge, setChallenge] = useState<PasscodeChallenge | null>(null);
   const [passcodeError, setPasscodeError] = useState(false);
 
-  const [currentMemberId, setCurrentMemberId] = useState<string | null>(() =>
-    getSavedMemberId(partyCode),
-  );
+  const [currentMemberId, setCurrentMemberId] = useState<string | null>(null);
   const [showIdentityModal, setShowIdentityModal] = useState(false);
   const [showHostModal, setShowHostModal] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('dates');
@@ -74,12 +70,13 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   }, []);
 
   const loadParty = useCallback(
-    async (passcodeOverride?: string) => {
+    async (passcodeOverride?: string, authOverride?: HostAuthSession | null) => {
       setLoading(true);
       setError('');
       const passcode = passcodeOverride ?? getSavedPasscode(partyCode);
+      const activeAuth = authOverride !== undefined ? authOverride : hostSession;
       try {
-        const loaded = await apiClient.getParty(partyCode, passcode);
+        const loaded = await apiClient.getParty(partyCode, passcode, activeAuth);
         lastFetchAtRef.current = Date.now();
         setState(loaded);
         setChallenge(null);
@@ -104,11 +101,10 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           setActiveTab((prev) => (prev === 'dates' ? 'settle' : prev));
         }
 
-        const savedId = getSavedMemberId(partyCode);
-        const validSaved =
-          savedId && loaded.members.some((m) => m.memberId === savedId && m.isActive);
-        if (validSaved) {
-          setCurrentMemberId(savedId);
+        const resolvedId = loaded.currentMemberId ?? null;
+        if (resolvedId && loaded.members.some((m) => m.memberId === resolvedId && m.isActive)) {
+          setCurrentMemberId(resolvedId);
+          setShowIdentityModal(false);
         } else {
           setCurrentMemberId(null);
           setShowIdentityModal(true);
@@ -125,13 +121,12 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
         setLoading(false);
       }
     },
-    [partyCode],
+    [partyCode, hostSession],
   );
 
   useEffect(() => {
-    setCurrentMemberId(getSavedMemberId(partyCode));
     loadParty();
-  }, [partyCode, loadParty]);
+  }, [partyCode, hostSession?.sub, loadParty]);
 
   useEffect(() => {
     const onFocus = () => {
@@ -174,13 +169,20 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   const passcode = getSavedPasscode(partyCode);
   const currentMember =
     state.members.find((m) => m.memberId === currentMemberId && m.isActive) ?? null;
-  const isHost = Boolean(
-    (hostSession && hostSession.sub === state.config.hostSub) || currentMember?.isHost,
-  );
+  const isHost = Boolean(hostSession && hostSession.sub === state.config.hostSub);
 
   const ensureHost = async () => {
     if (hostSession && hostSession.sub === state.config.hostSub) return hostSession;
     return onEnsureHostSignIn();
+  };
+
+  const handleJoinWithGoogle = async () => {
+    const session = await onEnsureHostSignIn();
+    const check = await apiClient.getParty(partyCode, passcode, session);
+    if (!check.currentMemberId) {
+      await apiClient.addMember(partyCode, session.name, passcode, session);
+    }
+    await loadParty(undefined, session);
   };
 
   const statusMeta: Record<PartyStatus, { label: string; cls: string }> = {
@@ -258,26 +260,44 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           </div>
         </div>
 
-        {/* Active Identity Strip */}
+        {/* Active Identity Strip (2-Mode: Google or Local Guest, zero user-switching) */}
         <div className="flex items-center justify-between pt-2.5 border-t border-[#E2E8F0] text-xs">
           <div className="flex items-center gap-2">
             <UserCheck className="h-3.5 w-3.5 text-[#27796A]" />
             {currentMember ? (
-              <span className="font-extrabold text-[#232B38]">{currentMember.displayName}</span>
+              <>
+                <span className="font-extrabold text-[#232B38]">{currentMember.displayName}</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                    hostSession
+                      ? 'bg-[#EAF7F4] text-[#1E5E52] border border-[#C1E9DF]'
+                      : 'bg-[#FEF6E0] text-[#8A5A10] border border-[#F6DF9F]'
+                  }`}
+                >
+                  {hostSession ? t('authModeGoogle') : t('authModeGuest')}
+                </span>
+              </>
             ) : (
-              <span className="text-[#7D8B9E]">Guest</span>
+              <span className="text-[#7D8B9E]">—</span>
             )}
             <span className="rounded-full bg-[#F3F6FA] border border-[#E2E8F0] px-2 py-0.5 text-[11px] font-bold text-[#5C6B7F]">
               {state.config.partyCode}
             </span>
           </div>
-          <button
-            type="button"
-            onClick={() => setShowIdentityModal(true)}
-            className="font-extrabold text-[#C2412B] hover:underline"
-          >
-            {t('switchPerson')}
-          </button>
+
+          {!hostSession && (
+            <button
+              type="button"
+              onClick={() => {
+                handleJoinWithGoogle().catch((err) =>
+                  onNotify(err instanceof Error ? err.message : 'Google Sign-In cancelled'),
+                );
+              }}
+              className="font-extrabold text-[#C2412B] hover:underline"
+            >
+              {t('signInGoogleLink')}
+            </button>
+          )}
         </div>
       </div>
 
@@ -289,7 +309,13 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           isHost={isHost}
           onSaveAvailability={async (dates) => {
             if (!currentMemberId) return;
-            await apiClient.saveAvailability(partyCode, currentMemberId, dates, passcode);
+            await apiClient.saveAvailability(
+              partyCode,
+              currentMemberId,
+              dates,
+              passcode,
+              hostSession,
+            );
             await loadParty();
             onNotify(t('availabilitySaved'));
           }}
@@ -300,14 +326,14 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
               confirmedEndDate: endDate,
               status: 'active',
             });
-            setState(updated);
+            setState({ ...updated, currentMemberId });
             triggerCelebration();
             onNotify(t('confirmedDateBanner'));
           }}
           onSkipToActive={async () => {
             const host = await ensureHost();
             const updated = await apiClient.patchParty(partyCode, host, { status: 'active' });
-            setState(updated);
+            setState({ ...updated, currentMemberId });
             setActiveTab('expenses');
           }}
         />
@@ -356,7 +382,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           onFinalizeSettlements={async (mode: SettlementMode) => {
             const host = await ensureHost();
             const updated = await apiClient.finalizeSettlements(partyCode, host, mode);
-            setState(updated);
+            setState({ ...updated, currentMemberId });
             if (updated.config.status === 'settled') {
               triggerCelebration();
             }
@@ -364,7 +390,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           onReopenParty={async () => {
             const host = await ensureHost();
             const updated = await apiClient.patchParty(partyCode, host, { status: 'active' });
-            setState(updated);
+            setState({ ...updated, currentMemberId });
           }}
           onUpdateSettlementStatus={async (settlementId: string, status: SettlementStatus) => {
             if (!currentMemberId) return;
@@ -376,7 +402,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
               currentMemberId,
               passcode,
             );
-            setState(updated);
+            setState({ ...updated, currentMemberId });
             if (prevStatus !== 'settled' && updated.config.status === 'settled') {
               triggerCelebration();
             }
@@ -416,19 +442,12 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
 
       {showIdentityModal && (
         <WhoAreYouModal
-          members={state.members}
           canDismiss={Boolean(currentMember)}
-          onSelectExisting={(memberId) => {
-            saveMemberId(partyCode, memberId);
-            setCurrentMemberId(memberId);
+          onContinueWithGoogle={handleJoinWithGoogle}
+          onJoinAsGuest={async (displayName) => {
+            await apiClient.addMember(partyCode, displayName, passcode, null);
             setShowIdentityModal(false);
-          }}
-          onJoinNew={async (displayName) => {
-            const added = await apiClient.addMember(partyCode, displayName, passcode);
-            saveMemberId(partyCode, added.memberId);
-            setCurrentMemberId(added.memberId);
-            setShowIdentityModal(false);
-            await loadParty();
+            await loadParty(undefined, null);
           }}
           onClose={() => setShowIdentityModal(false)}
         />
@@ -440,7 +459,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           onUpdateSettings={async (patch) => {
             const host = await ensureHost();
             const updated = await apiClient.patchParty(partyCode, host, patch);
-            setState(updated);
+            setState({ ...updated, currentMemberId });
             if (patch.passcode === null) savePasscode(partyCode, '');
             else if (patch.passcode) savePasscode(partyCode, patch.passcode);
           }}

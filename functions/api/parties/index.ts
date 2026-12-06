@@ -120,7 +120,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       memberCount: 1,
       createdAt: now,
       updatedAt: now,
-    });
+    }, `google:${host.sub}`);
 
     return jsonResponse({ partyCode, state }, 201);
   } catch (err) {

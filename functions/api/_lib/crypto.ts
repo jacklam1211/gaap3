@@ -30,7 +30,7 @@ export function generateId(prefix: string): string {
   return `${prefix}_${bytesToHex(bytes)}`;
 }
 
-async function sha256Hex(input: string): Promise<string> {
+export async function sha256Hex(input: string): Promise<string> {
   const data = new TextEncoder().encode(input);
   const digest = await crypto.subtle.digest('SHA-256', data);
   return bytesToHex(new Uint8Array(digest));

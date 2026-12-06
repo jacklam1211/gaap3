@@ -3,6 +3,7 @@ export type DateMode = 'single' | 'range' | 'confirmed';
 export type SettlementMode = 'simplified' | 'pairwise';
 export type SettlementStatus = 'pending' | 'paid' | 'confirmed';
 export type Locale = 'en' | 'zh-TW';
+export type AuthMode = 'google' | 'guest';
 
 export interface PartyConfig {
   partyCode: string;
@@ -46,6 +47,7 @@ export interface Member {
   avatarColor: string;
   joinedAt: string;
   isActive: boolean;
+  authMode?: AuthMode;
 }
 
 export interface AvailabilityRecord {
@@ -93,6 +95,7 @@ export interface PartyState {
   spreadsheetId: string;
   hasPasscode: boolean;
   hostName: string;
+  currentMemberId?: string | null;
   config: PartyConfig;
   members: Member[];
   availability: AvailabilityRecord[];

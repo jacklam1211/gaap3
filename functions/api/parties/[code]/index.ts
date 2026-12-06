@@ -5,6 +5,7 @@ import {
   loadPartyState,
   lookupMasterParty,
   requirePartyAccess,
+  resolveCallerIdentity,
   updateMasterParty,
   writeConfigObject,
 } from '../../_lib/sheets';
@@ -16,7 +17,8 @@ export const onRequestGet: PagesFunction<Env, 'code'> = async ({ request, env, p
   if ('challenge' in access) return access.challenge;
 
   try {
-    const state = await loadPartyState(env, access.master);
+    const caller = await resolveCallerIdentity(request, env);
+    const state = await loadPartyState(env, access.master, caller?.authKey);
     return jsonResponse({ state });
   } catch (err) {
     return errorResponse(err instanceof Error ? err.message : 'Failed to load party', 500);

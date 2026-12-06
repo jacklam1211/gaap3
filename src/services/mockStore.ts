@@ -1,5 +1,6 @@
 import { computePairwiseTransfers, computeSimplifiedTransfers } from '@shared/settlement';
 import type {
+  AuthMode,
   AvailabilityRecord,
   DateMode,
   Expense,
@@ -16,12 +17,13 @@ import type {
 import { SUPPORTED_CURRENCIES } from '@shared/currencies';
 import type { HostAuthSession } from './googleDrive';
 
-const MOCK_DB_KEY = 'lets_party_mock_db_v1';
+const MOCK_DB_KEY = 'lets_party_mock_db_v2';
 
 interface MockDb {
   parties: Record<string, PartyState>;
   passcodes: Record<string, string>;
   receipts: Record<string, { mimeType: string; dataUrl: string }>;
+  authKeys: Record<string, Record<string, string>>; // partyCode -> memberId -> authKey
 }
 
 const AVATARS = ['#C2412B', '#27796A', '#2F7AA3', '#D4943A', '#7E6BA8', '#C95D78'];
@@ -73,10 +75,10 @@ function buildSeedDb(): MockDb {
       updatedAt: now,
     },
     members: [
-      { memberId: 'mem_alex', displayName: 'Alex', isHost: true, avatarColor: '#FF6B4A', joinedAt: now, isActive: true },
-      { memberId: 'mem_bella', displayName: 'Bella', isHost: false, avatarColor: '#3B82F6', joinedAt: now, isActive: true },
-      { memberId: 'mem_chris', displayName: 'Chris', isHost: false, avatarColor: '#10B981', joinedAt: now, isActive: true },
-      { memberId: 'mem_diana', displayName: 'Diana', isHost: false, avatarColor: '#8B5CF6', joinedAt: now, isActive: true },
+      { memberId: 'mem_alex', displayName: 'Alex', isHost: true, avatarColor: '#C2412B', joinedAt: now, isActive: true, authMode: 'google' },
+      { memberId: 'mem_bella', displayName: 'Bella', isHost: false, avatarColor: '#2F7AA3', joinedAt: now, isActive: true, authMode: 'guest' },
+      { memberId: 'mem_chris', displayName: 'Chris', isHost: false, avatarColor: '#27796A', joinedAt: now, isActive: true, authMode: 'guest' },
+      { memberId: 'mem_diana', displayName: 'Diana', isHost: false, avatarColor: '#7E6BA8', joinedAt: now, isActive: true, authMode: 'guest' },
     ],
     availability: [
       {
@@ -145,9 +147,9 @@ function buildSeedDb(): MockDb {
       updatedAt: now,
     },
     members: [
-      { memberId: 'mem_a', displayName: 'Person A', isHost: true, avatarColor: '#FF6B4A', joinedAt: now, isActive: true },
-      { memberId: 'mem_b', displayName: 'Person B', isHost: false, avatarColor: '#3B82F6', joinedAt: now, isActive: true },
-      { memberId: 'mem_c', displayName: 'Person C', isHost: false, avatarColor: '#10B981', joinedAt: now, isActive: true },
+      { memberId: 'mem_a', displayName: 'Person A', isHost: true, avatarColor: '#C2412B', joinedAt: now, isActive: true, authMode: 'google' },
+      { memberId: 'mem_b', displayName: 'Person B', isHost: false, avatarColor: '#2F7AA3', joinedAt: now, isActive: true, authMode: 'guest' },
+      { memberId: 'mem_c', displayName: 'Person C', isHost: false, avatarColor: '#27796A', joinedAt: now, isActive: true, authMode: 'guest' },
     ],
     availability: [],
     expenses: [
@@ -194,6 +196,19 @@ function buildSeedDb(): MockDb {
     },
     passcodes: {},
     receipts: {},
+    authKeys: {
+      TOKYO26: {
+        mem_alex: 'google:demo_host_sub',
+        mem_bella: 'guest:seed_bella',
+        mem_chris: 'guest:seed_chris',
+        mem_diana: 'guest:seed_diana',
+      },
+      BBQ999: {
+        mem_a: 'google:demo_host_sub',
+        mem_b: 'guest:seed_b',
+        mem_c: 'guest:seed_c',
+      },
+    },
   };
 }
 
@@ -351,6 +366,7 @@ export const mockStore = {
           avatarColor: AVATARS[0],
           joinedAt: now,
           isActive: true,
+          authMode: 'google',
         },
       ],
       availability: [],
@@ -359,14 +375,15 @@ export const mockStore = {
     };
 
     db.parties[partyCode] = state;
+    db.authKeys[partyCode] = { [hostMemberId]: `google:${host.sub}` };
     if (input.passcode?.trim()) {
       db.passcodes[partyCode] = input.passcode.trim();
     }
     saveDb(db);
-    return { partyCode, state };
+    return { partyCode, state: { ...state, currentMemberId: hostMemberId } };
   },
 
-  getParty(code: string, passcode?: string): PartyState {
+  getParty(code: string, passcode?: string, callerAuthKey?: string): PartyState {
     const db = loadDb();
     const key = code.toUpperCase();
     const party = db.parties[key];
@@ -384,7 +401,15 @@ export const mockStore = {
         },
       });
     }
-    return party;
+    const partyAuthMap = db.authKeys?.[key] ?? {};
+    let currentMemberId: string | null = null;
+    if (callerAuthKey) {
+      const matched = party.members.find(
+        (m) => m.isActive && partyAuthMap[m.memberId] === callerAuthKey,
+      );
+      if (matched) currentMemberId = matched.memberId;
+    }
+    return { ...party, currentMemberId };
   },
 
   patchParty(
@@ -428,20 +453,42 @@ export const mockStore = {
     return party;
   },
 
-  addMember(code: string, displayName: string): Member {
+  addMember(code: string, displayName: string, authMode: AuthMode, authKey: string): Member {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
+    const key = code.toUpperCase();
+    const party = db.parties[key];
     if (!party) throw new Error('Party not found');
+    db.authKeys = db.authKeys ?? {};
+    db.authKeys[key] = db.authKeys[key] ?? {};
+
+    const existing = party.members.find(
+      (m) => m.isActive && db.authKeys[key][m.memberId] === authKey,
+    );
+    if (existing) return existing;
+
+    const baseName = displayName.trim();
+    const taken = new Set(
+      party.members.filter((m) => m.isActive).map((m) => m.displayName.trim().toLowerCase()),
+    );
+    let finalName = baseName;
+    if (taken.has(finalName.toLowerCase())) {
+      let suffix = 2;
+      while (taken.has(`${baseName} (${suffix})`.toLowerCase())) suffix++;
+      finalName = `${baseName} (${suffix})`;
+    }
+
     const now = new Date().toISOString();
     const member: Member = {
       memberId: uid('mem'),
-      displayName: displayName.trim(),
+      displayName: finalName,
       isHost: false,
       avatarColor: AVATARS[party.members.length % AVATARS.length],
       joinedAt: now,
       isActive: true,
+      authMode,
     };
     party.members.push(member);
+    db.authKeys[key][member.memberId] = authKey;
     party.config.updatedAt = now;
     saveDb(db);
     return member;
@@ -457,10 +504,20 @@ export const mockStore = {
     saveDb(db);
   },
 
-  saveAvailability(code: string, memberId: string, dates: string[]): AvailabilityRecord {
+  saveAvailability(
+    code: string,
+    memberId: string,
+    dates: string[],
+    callerAuthKey?: string,
+  ): AvailabilityRecord {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
+    const key = code.toUpperCase();
+    const party = db.parties[key];
     if (!party) throw new Error('Party not found');
+    const ownerKey = db.authKeys?.[key]?.[memberId];
+    if (ownerKey && callerAuthKey && ownerKey !== callerAuthKey && callerAuthKey !== `google:${party.config.hostSub}`) {
+      throw new Error('You can only edit your own availability');
+    }
     const now = new Date().toISOString();
     const rec: AvailabilityRecord = {
       memberId,

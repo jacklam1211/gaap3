@@ -5,7 +5,7 @@ import { CURRENCY_META, SUPPORTED_CURRENCIES } from '@shared/currencies';
 import type { DateMode, PublicConfig } from '@shared/types';
 import { ConfettiBurst } from '@/components/common/ConfettiBurst';
 import { useI18n } from '@/i18n';
-import { apiClient, IS_MOCK_MODE, saveMemberId, savePasscode } from '@/services/apiClient';
+import { apiClient, IS_MOCK_MODE, savePasscode } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
 import { copyToClipboard } from '@/utils/clipboard';
 
@@ -71,7 +71,6 @@ export function CreatePartyPage({
         passcode,
       });
 
-      saveMemberId(result.partyCode, result.state.config.hostMemberId);
       if (passcode.trim()) {
         savePasscode(result.partyCode, passcode.trim());
       }

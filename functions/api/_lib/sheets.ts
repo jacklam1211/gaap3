@@ -1,4 +1,5 @@
 import type {
+  AuthMode,
   AvailabilityRecord,
   DateMode,
   Expense,
@@ -11,9 +12,51 @@ import type {
   SettlementRecord,
   SettlementStatus,
 } from '../../../shared/types';
-import { verifyPasscode } from './crypto';
-import { getServiceAccountToken } from './googleAuth';
+import { sha256Hex, verifyPasscode } from './crypto';
+import {
+  getServiceAccountToken,
+  verifyHostIdToken,
+  type VerifiedHostUser,
+} from './googleAuth';
 import type { Env } from './types';
+
+export interface CallerIdentity {
+  authMode: AuthMode;
+  authKey: string;
+  googleUser?: VerifiedHostUser;
+}
+
+/**
+ * Resolves the caller's isolated identity from either a verified Google ID Token
+ * (`google:<sub>`) or a client-generated localStorage guest token (`guest:<sha256>`).
+ */
+export async function resolveCallerIdentity(
+  request: Request,
+  env: Env,
+): Promise<CallerIdentity | null> {
+  const authHeader = request.headers.get('Authorization');
+  if (authHeader) {
+    const googleUser = await verifyHostIdToken(authHeader, env);
+    if (googleUser) {
+      return {
+        authMode: 'google',
+        authKey: `google:${googleUser.sub}`,
+        googleUser,
+      };
+    }
+  }
+
+  const guestToken = (request.headers.get('X-Guest-Token') ?? '').trim();
+  if (guestToken.length >= 12) {
+    const hashed = await sha256Hex(guestToken);
+    return {
+      authMode: 'guest',
+      authKey: `guest:${hashed}`,
+    };
+  }
+
+  return null;
+}
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
@@ -202,9 +245,9 @@ export async function initializePartySpreadsheet(
   await batchUpdateValues(env, spreadsheetId, [
     { range: 'Config!A1:B17', values: configRows },
     {
-      range: 'Members!A1:F2',
+      range: 'Members!A1:H2',
       values: [
-        ['memberId', 'displayName', 'isHost', 'avatarColor', 'joinedAt', 'isActive'],
+        ['memberId', 'displayName', 'isHost', 'avatarColor', 'joinedAt', 'isActive', 'authMode', 'authKey'],
         [
           hostMember.memberId,
           hostMember.displayName,
@@ -212,6 +255,8 @@ export async function initializePartySpreadsheet(
           hostMember.avatarColor,
           hostMember.joinedAt,
           String(hostMember.isActive),
+          'google',
+          `google:${config.hostSub}`,
         ],
       ],
     },
@@ -450,10 +495,14 @@ function safeJsonArray(raw: string | undefined): string[] {
   }
 }
 
-export async function loadPartyState(env: Env, master: MasterPartyRow): Promise<PartyState> {
+export async function loadPartyState(
+  env: Env,
+  master: MasterPartyRow,
+  callerAuthKey?: string | null,
+): Promise<PartyState> {
   const ranges = [
     'Config!A2:B',
-    'Members!A2:F',
+    'Members!A2:H',
     'Availability!A2:C',
     'Expenses!A2:N',
     'Settlements!A2:I',
@@ -484,16 +533,29 @@ export async function loadPartyState(env: Env, master: MasterPartyRow): Promise<
     updatedAt: cfgMap.get('updatedAt') || master.updatedAt,
   };
 
-  const members: Member[] = (data['Members!A2:F'] ?? [])
-    .filter((r) => Boolean(r[0]))
-    .map((r) => ({
-      memberId: r[0],
-      displayName: r[1] ?? '',
-      isHost: r[2] === 'true',
-      avatarColor: r[3] || '#FF6B4A',
-      joinedAt: r[4] ?? '',
-      isActive: r[5] !== 'false',
-    }));
+  const rawMembers = (data['Members!A2:H'] ?? []).filter((r) => Boolean(r[0]));
+  const members: Member[] = rawMembers.map((r) => ({
+    memberId: r[0],
+    displayName: r[1] ?? '',
+    isHost: r[2] === 'true',
+    avatarColor: r[3] || '#C2412B',
+    joinedAt: r[4] ?? '',
+    isActive: r[5] !== 'false',
+    authMode: r[6] === 'guest' ? 'guest' : r[6] === 'google' || r[2] === 'true' ? 'google' : undefined,
+  }));
+
+  let currentMemberId: string | null = null;
+  if (callerAuthKey) {
+    const matched = rawMembers.find((r) => r[5] !== 'false' && r[7] === callerAuthKey);
+    if (matched) {
+      currentMemberId = matched[0];
+    } else if (callerAuthKey === `google:${config.hostSub}` && config.hostMemberId) {
+      const hostActive = members.some(
+        (m) => m.memberId === config.hostMemberId && m.isActive,
+      );
+      if (hostActive) currentMemberId = config.hostMemberId;
+    }
+  }
 
   const availability: AvailabilityRecord[] = (data['Availability!A2:C'] ?? [])
     .filter((r) => Boolean(r[0]))
@@ -540,6 +602,7 @@ export async function loadPartyState(env: Env, master: MasterPartyRow): Promise<
     spreadsheetId: master.spreadsheetId,
     hasPasscode: Boolean(master.passcodeHash),
     hostName: master.hostName,
+    currentMemberId,
     config,
     members,
     availability,

@@ -25,12 +25,19 @@ const INTENSITY_STYLES: Record<0 | 1 | 2 | 3 | 4, string> = {
   4: 'bg-[#1F6357] border-[#1F6357] text-white shadow-sm',
 };
 
-function shortDayLabel(iso: string, locale: string): { dow: string; day: string; month: string } {
+const WEEKDAYS_EN = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const WEEKDAYS_ZH = ['日', '一', '二', '三', '四', '五', '六'];
+
+function getUtcWeekday(iso: string): number {
+  const [y, m, d] = iso.split('-').map(Number);
+  return new Date(Date.UTC(y, m - 1, d)).getUTCDay();
+}
+
+function shortDayLabel(iso: string, locale: string): { day: string; month: string } {
   const [y, m, d] = iso.split('-').map(Number);
   const dt = new Date(Date.UTC(y, m - 1, d));
   const loc = locale === 'zh-TW' ? 'zh-HK' : 'en-US';
   return {
-    dow: dt.toLocaleDateString(loc, { weekday: 'short', timeZone: 'UTC' }),
     day: String(d),
     month: dt.toLocaleDateString(loc, { month: 'short', timeZone: 'UTC' }),
   };
@@ -62,6 +69,23 @@ export function DatesTab({
     if (!config.candidateStartDate || !config.candidateEndDate) return [];
     return enumerateDates(config.candidateStartDate, config.candidateEndDate);
   }, [config.candidateStartDate, config.candidateEndDate]);
+
+  const leadingEmptyCount = candidateDates.length > 0 ? getUtcWeekday(candidateDates[0]) : 0;
+  const weekdayLabels = locale === 'zh-TW' ? WEEKDAYS_ZH : WEEKDAYS_EN;
+  const weekdayHeader = (
+    <div className="grid grid-cols-7 gap-1.5 sm:gap-2 pb-1">
+      {weekdayLabels.map((label, idx) => (
+        <div
+          key={label}
+          className={`text-center text-[11px] font-extrabold ${
+            idx === 0 || idx === 6 ? 'text-[#A83825]' : 'text-[#5C6B7F]'
+          }`}
+        >
+          {label}
+        </div>
+      ))}
+    </div>
+  );
 
   const mySavedDates = useMemo(() => {
     if (!currentMemberId) return [];
@@ -191,31 +215,36 @@ export function DatesTab({
             </span>
           </div>
 
-          <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-            {candidateDates.map((date) => {
-              const selected = draftDates.has(date);
-              const lbl = shortDayLabel(date, locale);
-              return (
-                <button
-                  key={date}
-                  type="button"
-                  onClick={() => toggleDraftDate(date)}
-                  className={`tap-pop flex flex-col items-center justify-center rounded-2xl border py-2.5 px-1 ${
-                    selected
-                      ? 'border-[#A63521] bg-[#C2412B] text-white shadow-sm'
-                      : 'border-[#E2E8F0] bg-[#F3F6FA] text-[#232B38] hover:border-[#C2412B]/45'
-                  }`}
-                >
-                  <span className={`text-[10px] font-bold ${selected ? 'text-white/90' : 'text-[#5C6B7F]'}`}>
-                    {lbl.month}
-                  </span>
-                  <span className="text-base font-extrabold leading-tight tabular-nums">{lbl.day}</span>
-                  <span className={`text-[10px] font-semibold ${selected ? 'text-white/90' : 'text-[#5C6B7F]'}`}>
-                    {lbl.dow}
-                  </span>
-                </button>
-              );
-            })}
+          <div>
+            {weekdayHeader}
+            <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+              {Array.from({ length: leadingEmptyCount }).map((_, idx) => (
+                <div key={`empty-mine-${idx}`} aria-hidden="true" />
+              ))}
+              {candidateDates.map((date) => {
+                const selected = draftDates.has(date);
+                const lbl = shortDayLabel(date, locale);
+                return (
+                  <button
+                    key={date}
+                    type="button"
+                    onClick={() => toggleDraftDate(date)}
+                    className={`tap-pop flex flex-col items-center justify-center rounded-2xl border py-2 sm:py-2.5 px-0.5 ${
+                      selected
+                        ? 'border-[#A63521] bg-[#C2412B] text-white shadow-sm'
+                        : 'border-[#E2E8F0] bg-[#F3F6FA] text-[#232B38] hover:border-[#C2412B]/45'
+                    }`}
+                  >
+                    <span className={`text-[9px] sm:text-[10px] font-bold ${selected ? 'text-white/90' : 'text-[#5C6B7F]'}`}>
+                      {lbl.month}
+                    </span>
+                    <span className="text-sm sm:text-base font-extrabold leading-tight tabular-nums">
+                      {lbl.day}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
 
           <button
@@ -285,51 +314,57 @@ export function DatesTab({
               </div>
             )}
 
-            <div className="grid grid-cols-4 sm:grid-cols-7 gap-2">
-              {(() => {
-                const rangeDates = highlightedRange
-                  ? enumerateDates(highlightedRange.startDate, highlightedRange.endDate)
-                  : [];
-                const rangeSeqMap = new Map(rangeDates.map((d, idx) => [d, idx + 1]));
+            <div>
+              {weekdayHeader}
+              <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+                {Array.from({ length: leadingEmptyCount }).map((_, idx) => (
+                  <div key={`empty-heat-${idx}`} aria-hidden="true" />
+                ))}
+                {(() => {
+                  const rangeDates = highlightedRange
+                    ? enumerateDates(highlightedRange.startDate, highlightedRange.endDate)
+                    : [];
+                  const rangeSeqMap = new Map(rangeDates.map((d, idx) => [d, idx + 1]));
 
-                return singleResult.days.map((stat) => {
-                  const lbl = shortDayLabel(stat.date, locale);
-                  const seqNum = rangeSeqMap.get(stat.date);
-                  const inHighlightedRange = seqNum !== undefined;
-                  const dimmed = Boolean(highlightedRange) && !inHighlightedRange;
+                  return singleResult.days.map((stat) => {
+                    const lbl = shortDayLabel(stat.date, locale);
+                    const seqNum = rangeSeqMap.get(stat.date);
+                    const inHighlightedRange = seqNum !== undefined;
+                    const dimmed = Boolean(highlightedRange) && !inHighlightedRange;
 
-                  return (
-                    <button
-                      key={stat.date}
-                      type="button"
-                      onClick={() => setSelectedDayDetail(stat.date)}
-                      className={`tap-pop relative flex flex-col items-center justify-center rounded-2xl border py-2 px-1 transition ${
-                        inHighlightedRange
-                          ? 'bg-[#2F7AA3] border-[#26678A] text-white shadow-md scale-[1.03]'
-                          : INTENSITY_STYLES[stat.intensity]
-                      } ${dimmed ? 'opacity-35' : ''} ${
-                        selectedDayDetail === stat.date && !inHighlightedRange
-                          ? 'ring-2 ring-[#232B38]'
-                          : ''
-                      }`}
-                    >
-                      {inHighlightedRange && (
-                        <span className="absolute -top-1.5 right-1 rounded-full bg-[#FEF6E0] border border-[#F6DF9F] px-1.5 py-0.5 text-[9px] font-extrabold text-[#232B38] shadow-xs tabular-nums leading-none">
-                          {seqNum}
+                    return (
+                      <button
+                        key={stat.date}
+                        type="button"
+                        onClick={() => setSelectedDayDetail(stat.date)}
+                        className={`tap-pop relative flex flex-col items-center justify-center rounded-2xl border py-2 px-0.5 transition ${
+                          inHighlightedRange
+                            ? 'bg-[#2F7AA3] border-[#26678A] text-white shadow-md scale-[1.03]'
+                            : INTENSITY_STYLES[stat.intensity]
+                        } ${dimmed ? 'opacity-35' : ''} ${
+                          selectedDayDetail === stat.date && !inHighlightedRange
+                            ? 'ring-2 ring-[#232B38]'
+                            : ''
+                        }`}
+                      >
+                        {inHighlightedRange && (
+                          <span className="absolute -top-1.5 right-0.5 sm:right-1 rounded-full bg-[#FEF6E0] border border-[#F6DF9F] px-1.5 py-0.5 text-[9px] font-extrabold text-[#232B38] shadow-xs tabular-nums leading-none">
+                            {seqNum}
+                          </span>
+                        )}
+                        {!highlightedRange && stat.isBest && config.dateMode === 'single' && (
+                          <Crown className="absolute -top-2 right-0.5 sm:right-1 h-4 w-4 text-[#D99B26] fill-[#F4C462] drop-shadow-xs" />
+                        )}
+                        <span className="text-[9px] sm:text-[10px] opacity-85 font-bold">{lbl.month}</span>
+                        <span className="text-sm sm:text-base font-extrabold leading-tight tabular-nums">{lbl.day}</span>
+                        <span className="text-[9px] sm:text-[10px] font-extrabold tabular-nums">
+                          {stat.attendeeCount}/{activeMembers.length}
                         </span>
-                      )}
-                      {!highlightedRange && stat.isBest && config.dateMode === 'single' && (
-                        <Crown className="absolute -top-2 right-1 h-4 w-4 text-[#D99B26] fill-[#F4C462] drop-shadow-xs" />
-                      )}
-                      <span className="text-[10px] opacity-85 font-bold">{lbl.month}</span>
-                      <span className="text-base font-extrabold leading-tight tabular-nums">{lbl.day}</span>
-                      <span className="text-[10px] font-extrabold tabular-nums">
-                        {stat.attendeeCount}/{activeMembers.length}
-                      </span>
-                    </button>
-                  );
-                });
-              })()}
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
             </div>
 
             {dayDetailStat && (

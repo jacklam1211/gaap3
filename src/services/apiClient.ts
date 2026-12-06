@@ -22,6 +22,7 @@ export const IS_MOCK_MODE = import.meta.env.VITE_MOCK_MODE === 'true';
 
 const HOST_SESSION_KEY = 'lets_party_host_session';
 const RECENT_PARTIES_KEY = 'lets_party_recent_parties';
+const GUEST_TOKEN_KEY = 'lets_party_guest_token';
 
 export interface RecentPartyItem {
   partyCode: string;
@@ -66,12 +67,37 @@ export function recordRecentParty(item: RecentPartyItem): void {
   localStorage.setItem(RECENT_PARTIES_KEY, JSON.stringify(next));
 }
 
-export function getSavedMemberId(partyCode: string): string | null {
-  return localStorage.getItem(`lets_party_member_${partyCode.toUpperCase()}`);
+export function getOrCreateGuestToken(): string {
+  const existing = localStorage.getItem(GUEST_TOKEN_KEY);
+  if (existing && existing.length >= 12) return existing;
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const token = Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+  localStorage.setItem(GUEST_TOKEN_KEY, token);
+  return token;
 }
 
-export function saveMemberId(partyCode: string, memberId: string): void {
-  localStorage.setItem(`lets_party_member_${partyCode.toUpperCase()}`, memberId);
+function buildIdentityHeaders(
+  authSession?: HostAuthSession | null,
+  passcode?: string,
+  withJson = false,
+): Record<string, string> {
+  const headers: Record<string, string> = {};
+  if (withJson) headers['Content-Type'] = 'application/json';
+  if (passcode) headers['X-Party-Passcode'] = passcode;
+  if (authSession?.idToken) {
+    headers.Authorization = `Bearer ${authSession.idToken}`;
+  } else {
+    headers['X-Guest-Token'] = getOrCreateGuestToken();
+  }
+  return headers;
+}
+
+function resolveClientAuthKey(authSession?: HostAuthSession | null): string {
+  if (authSession?.sub) return `google:${authSession.sub}`;
+  return `guest:${getOrCreateGuestToken()}`;
 }
 
 export function getSavedPasscode(partyCode: string): string {
@@ -156,10 +182,15 @@ export const apiClient = {
     });
   },
 
-  async getParty(code: string, passcode?: string): Promise<PartyState> {
-    if (IS_MOCK_MODE) return mockStore.getParty(code, passcode);
-    const headers: Record<string, string> = {};
-    if (passcode) headers['X-Party-Passcode'] = passcode;
+  async getParty(
+    code: string,
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<PartyState> {
+    if (IS_MOCK_MODE) {
+      return mockStore.getParty(code, passcode, resolveClientAuthKey(authSession));
+    }
+    const headers = buildIdentityHeaders(authSession, passcode);
     const data = await apiFetch<{ state: PartyState }>(`/api/parties/${encodeURIComponent(code)}`, {
       headers,
     });
@@ -191,10 +222,18 @@ export const apiClient = {
     return data.state;
   },
 
-  async addMember(code: string, displayName: string, passcode?: string): Promise<Member> {
-    if (IS_MOCK_MODE) return mockStore.addMember(code, displayName);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (passcode) headers['X-Party-Passcode'] = passcode;
+  async addMember(
+    code: string,
+    displayName: string,
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<Member> {
+    const authMode = authSession?.sub ? 'google' : 'guest';
+    const authKey = resolveClientAuthKey(authSession);
+    if (IS_MOCK_MODE) {
+      return mockStore.addMember(code, displayName, authMode, authKey);
+    }
+    const headers = buildIdentityHeaders(authSession, passcode, true);
     const data = await apiFetch<{ member: Member }>(
       `/api/parties/${encodeURIComponent(code)}/members`,
       {
@@ -222,10 +261,12 @@ export const apiClient = {
     memberId: string,
     dates: string[],
     passcode?: string,
+    authSession?: HostAuthSession | null,
   ): Promise<AvailabilityRecord> {
-    if (IS_MOCK_MODE) return mockStore.saveAvailability(code, memberId, dates);
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (passcode) headers['X-Party-Passcode'] = passcode;
+    if (IS_MOCK_MODE) {
+      return mockStore.saveAvailability(code, memberId, dates, resolveClientAuthKey(authSession));
+    }
+    const headers = buildIdentityHeaders(authSession, passcode, true);
     const data = await apiFetch<{ availability: AvailabilityRecord }>(
       `/api/parties/${encodeURIComponent(code)}/availability/${encodeURIComponent(memberId)}`,
       {
