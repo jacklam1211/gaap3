@@ -1,5 +1,6 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
+import QRCode from 'qrcode';
 import { ArrowLeft, Calendar, CalendarCheck2, CalendarRange, Check, Copy, Sparkles } from 'lucide-react';
 import { CURRENCY_META, SUPPORTED_CURRENCIES } from '@shared/currencies';
 import type { DateMode, PublicConfig } from '@shared/types';
@@ -47,10 +48,23 @@ export function CreatePartyPage({
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
   const [createdCode, setCreatedCode] = useState('');
+  const [createdQrUrl, setCreatedQrUrl] = useState('');
 
   useEffect(() => {
     apiClient.getConfig().then(setPublicConfig).catch(() => {});
   }, []);
+
+  useEffect(() => {
+    if (!createdCode) return;
+    const inviteUrl = `${window.location.origin}/p/${createdCode}`;
+    QRCode.toDataURL(inviteUrl, {
+      width: 220,
+      margin: 2,
+      color: { dark: '#232B38', light: '#FFFFFF' },
+    })
+      .then(setCreatedQrUrl)
+      .catch(() => {});
+  }, [createdCode]);
 
   const handleCreate = async () => {
     setError('');
@@ -93,11 +107,16 @@ export function CreatePartyPage({
               <Check className="h-8 w-8 stroke-[3]" />
             </div>
             <h1 className="text-xl font-extrabold text-[#232B38]">{t('partyCreatedTitle')}</h1>
-            <div className="rounded-2xl bg-gradient-to-br from-[#DDF1FC]/70 via-[#FFF4E8]/80 to-[#FDE2D4]/70 p-4 border border-white space-y-1.5">
+            <div className="rounded-2xl bg-gradient-to-br from-[#DDF1FC]/70 via-[#FFF4E8]/80 to-[#FDE2D4]/70 p-4 border border-white space-y-2">
               <div className="text-xs font-bold uppercase tracking-wider text-[#5C6B7F]">Code</div>
               <div className="text-2xl font-extrabold tracking-widest text-[#C2412B] tabular-nums">
                 {createdCode}
               </div>
+              {createdQrUrl && (
+                <div className="mx-auto my-2 h-40 w-40 rounded-2xl border border-[#E2E8F0] bg-white p-1.5 shadow-xs">
+                  <img src={createdQrUrl} alt={`QR Code for ${createdCode}`} className="h-full w-full" />
+                </div>
+              )}
               <div className="text-xs text-[#5C6B7F] break-all">{inviteUrl}</div>
             </div>
 

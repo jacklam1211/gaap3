@@ -518,10 +518,11 @@ export const mockStore = {
     if (ownerKey && callerAuthKey && ownerKey !== callerAuthKey && callerAuthKey !== `google:${party.config.hostSub}`) {
       throw new Error('You can only edit your own availability');
     }
+    const cleanDates = Array.from(new Set(dates)).sort();
     const now = new Date().toISOString();
     const rec: AvailabilityRecord = {
       memberId,
-      dates: Array.from(new Set(dates)).sort(),
+      dates: cleanDates,
       updatedAt: now,
     };
     const idx = party.availability.findIndex((a) => a.memberId === memberId);

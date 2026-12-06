@@ -102,11 +102,120 @@
   animation: confetti-pop 950ms cubic-bezier(0.16, 1, 0.3, 1) forwards;
 }
 
+@keyframes swipe-hand-glide {
+  0%, 10% {
+    opacity: 0;
+    transform: translate(4px, 4px) scale(1);
+  }
+  18% {
+    opacity: 1;
+    transform: translate(4px, 0) scale(0.9);
+  }
+  42% {
+    opacity: 1;
+    transform: translate(26px, 0) scale(0.9);
+  }
+  65% {
+    opacity: 1;
+    transform: translate(48px, 0) scale(0.9);
+  }
+  78% {
+    opacity: 1;
+    transform: translate(48px, 2px) scale(1);
+  }
+  88%, 100% {
+    opacity: 0;
+    transform: translate(48px, 4px) scale(1);
+  }
+}
+
+@keyframes swipe-tile-1 {
+  0%, 15% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+  20%, 78% {
+    background-color: #C2412B;
+    border-color: #A63521;
+    color: #FFFFFF;
+  }
+  90%, 100% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+}
+
+@keyframes swipe-tile-2 {
+  0%, 36% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+  42%, 78% {
+    background-color: #C2412B;
+    border-color: #A63521;
+    color: #FFFFFF;
+  }
+  90%, 100% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+}
+
+@keyframes swipe-tile-3 {
+  0%, 58% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+  64%, 78% {
+    background-color: #C2412B;
+    border-color: #A63521;
+    color: #FFFFFF;
+  }
+  90%, 100% {
+    background-color: #FFFFFF;
+    border-color: #D8E2EC;
+    color: #5C6B7F;
+  }
+}
+
+.swipe-demo-hand {
+  animation: swipe-hand-glide 2.6s ease-in-out infinite;
+}
+
+.swipe-demo-tile-1 {
+  animation: swipe-tile-1 2.6s ease-in-out infinite;
+}
+
+.swipe-demo-tile-2 {
+  animation: swipe-tile-2 2.6s ease-in-out infinite;
+}
+
+.swipe-demo-tile-3 {
+  animation: swipe-tile-3 2.6s ease-in-out infinite;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .confetti-piece {
     display: none;
   }
   .tap-pop {
     transition: none;
+  }
+  .swipe-demo-hand {
+    animation: none;
+    transform: translate(48px, 0);
+  }
+  .swipe-demo-tile-1,
+  .swipe-demo-tile-2,
+  .swipe-demo-tile-3 {
+    animation: none;
+    background-color: #C2412B;
+    border-color: #A63521;
+    color: #FFFFFF;
   }
 }

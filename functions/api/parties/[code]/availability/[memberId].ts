@@ -25,7 +25,6 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
     return errorResponse('Identity required to save availability', 401);
   }
 
-  // Enforce that callers can only update their own availability (or Host can manage)
   const memberRows = await getValues(env, access.master.spreadsheetId, 'Members!A2:H');
   const targetRow = memberRows.find((r) => r[0] === memberId && r[5] !== 'false');
   if (!targetRow) {
@@ -74,7 +73,11 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
     }
 
     return jsonResponse({
-      availability: { memberId, dates: cleanDates, updatedAt: now },
+      availability: {
+        memberId,
+        dates: cleanDates,
+        updatedAt: now,
+      },
     });
   } catch (err) {
     return errorResponse(err instanceof Error ? err.message : 'Failed to save availability', 500);

@@ -13,6 +13,16 @@ interface GoogleAccountsId {
     use_fedcm_for_prompt?: boolean;
   }) => void;
   prompt: (cb?: (notification: { isNotDisplayed: () => boolean; isSkippedMoment: () => boolean }) => void) => void;
+  renderButton: (
+    parent: HTMLElement,
+    options: {
+      theme?: 'outline' | 'filled_blue' | 'filled_black';
+      size?: 'large' | 'medium' | 'small';
+      shape?: 'rectangular' | 'pill' | 'circle' | 'square';
+      width?: number;
+      text?: 'signin_with' | 'signup_with' | 'continue_with' | 'signin';
+    },
+  ) => void;
 }
 
 interface GoogleAccountsOauth2 {
@@ -65,8 +75,49 @@ export function decodeJwtPayload(token: string): Record<string, unknown> {
   return JSON.parse(json) as Record<string, unknown>;
 }
 
+let activeCredentialHandler: ((credential: string) => void) | null = null;
+let initializedClientId = '';
+
+function parseCredentialSession(credential: string): HostAuthSession {
+  const payload = decodeJwtPayload(credential);
+  return {
+    idToken: credential,
+    sub: String(payload.sub ?? ''),
+    name: String(payload.name ?? payload.email ?? 'Host'),
+    email: String(payload.email ?? ''),
+    expiresAtMs: Number(payload.exp ?? 0) * 1000,
+  };
+}
+
+function ensureGsiInitialized(googleClientId: string): GoogleAccountsId {
+  const gId = window.google?.accounts?.id;
+  if (!gId) {
+    throw new Error('Google Identity Services unavailable');
+  }
+  if (initializedClientId !== googleClientId) {
+    gId.initialize({
+      client_id: googleClientId,
+      callback: (resp) => {
+        if (resp.credential && activeCredentialHandler) {
+          activeCredentialHandler(resp.credential);
+        }
+      },
+      use_fedcm_for_prompt: true,
+    });
+    initializedClientId = googleClientId;
+  }
+  return gId;
+}
+
+export class OneTapUnavailableError extends Error {
+  constructor() {
+    super('ONE_TAP_UNAVAILABLE');
+  }
+}
+
 /**
- * Prompts Google One Tap / Sign-In for an ID token identifying the Host.
+ * Prompts Google One Tap for an ID token. Rejects with OneTapUnavailableError
+ * if the browser blocks or skips One Tap so callers can fall back to renderButton.
  */
 export async function signInHostWithGoogle(googleClientId: string): Promise<HostAuthSession> {
   if (!googleClientId) {
@@ -75,37 +126,60 @@ export async function signInHostWithGoogle(googleClientId: string): Promise<Host
   await loadGsiScript();
 
   return new Promise((resolve, reject) => {
-    const gId = window.google?.accounts?.id;
-    if (!gId) {
-      reject(new Error('Google Identity Services unavailable'));
+    let gId: GoogleAccountsId;
+    try {
+      gId = ensureGsiInitialized(googleClientId);
+    } catch (err) {
+      reject(err);
       return;
     }
 
-    gId.initialize({
-      client_id: googleClientId,
-      callback: (resp) => {
-        if (!resp.credential) {
-          reject(new Error('No Google ID token returned'));
-          return;
-        }
-        const payload = decodeJwtPayload(resp.credential);
-        resolve({
-          idToken: resp.credential,
-          sub: String(payload.sub ?? ''),
-          name: String(payload.name ?? payload.email ?? 'Host'),
-          email: String(payload.email ?? ''),
-          expiresAtMs: Number(payload.exp ?? 0) * 1000,
-        });
-      },
-      use_fedcm_for_prompt: true,
-    });
+    activeCredentialHandler = (credential) => {
+      activeCredentialHandler = null;
+      resolve(parseCredentialSession(credential));
+    };
 
     gId.prompt((notification) => {
       if (notification.isNotDisplayed() || notification.isSkippedMoment()) {
-        reject(new Error('Google Sign-In prompt was closed or blocked by browser'));
+        activeCredentialHandler = null;
+        reject(new OneTapUnavailableError());
       }
     });
   });
+}
+
+/**
+ * Renders Google's official Sign-In button inside `container` (works reliably on
+ * iOS Safari, Firefox, and browsers that suppress Google One Tap).
+ */
+export async function renderGoogleSignInButton(
+  container: HTMLElement,
+  googleClientId: string,
+  onSuccess: (session: HostAuthSession) => void,
+  onError: (err: Error) => void,
+): Promise<void> {
+  if (!googleClientId) {
+    onError(new Error('GOOGLE_CLIENT_ID is not configured on the backend'));
+    return;
+  }
+  try {
+    await loadGsiScript();
+    const gId = ensureGsiInitialized(googleClientId);
+    activeCredentialHandler = (credential) => {
+      activeCredentialHandler = null;
+      onSuccess(parseCredentialSession(credential));
+    };
+    container.innerHTML = '';
+    gId.renderButton(container, {
+      theme: 'outline',
+      size: 'large',
+      shape: 'pill',
+      width: 280,
+      text: 'continue_with',
+    });
+  } catch (err) {
+    onError(err instanceof Error ? err : new Error('Failed to render Google Sign-In button'));
+  }
 }
 
 /**

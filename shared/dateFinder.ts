@@ -58,7 +58,11 @@ export function enumerateDates(startDate: string, endDate: string, maxDays = 180
 function buildActiveAvailabilityMap(
   members: Member[],
   availability: AvailabilityRecord[],
-): { activeMembers: Member[]; memberDates: Map<string, Set<string>>; respondingCount: number } {
+): {
+  activeMembers: Member[];
+  memberDates: Map<string, Set<string>>;
+  respondingCount: number;
+} {
   const activeMembers = members.filter((m) => m.isActive);
   const activeSet = new Set(activeMembers.map((m) => m.memberId));
   const memberDates = new Map<string, Set<string>>();
@@ -66,9 +70,9 @@ function buildActiveAvailabilityMap(
 
   for (const rec of availability) {
     if (!activeSet.has(rec.memberId)) continue;
-    const valid = new Set(rec.dates.filter((d) => ISO_DATE_RE.test(d)));
-    memberDates.set(rec.memberId, valid);
-    if (valid.size > 0) {
+    const validAvail = new Set(rec.dates.filter((d) => ISO_DATE_RE.test(d)));
+    memberDates.set(rec.memberId, validAvail);
+    if (validAvail.size > 0) {
       respondingCount++;
     }
   }
@@ -86,17 +90,16 @@ function computeIntensity(count: number, maxCount: number): 0 | 1 | 2 | 3 | 4 {
 }
 
 /**
- * Part 1 (Single Date): Computes daily counts, 5-level heatmap intensities, and tied best dates.
+ * Part 1 (Single Date): Computes daily counts, 5-level heatmap intensities,
+ * and tied best dates.
  */
 export function computeSingleDateHeatmap(
   dates: string[],
   members: Member[],
   availability: AvailabilityRecord[],
 ): SingleDateHeatmapResult {
-  const { activeMembers, memberDates, respondingCount } = buildActiveAvailabilityMap(
-    members,
-    availability,
-  );
+  const { activeMembers, memberDates, respondingCount } =
+    buildActiveAvailabilityMap(members, availability);
 
   const rawCounts: { date: string; attendeeIds: string[] }[] = dates.map((date) => {
     const attendeeIds: string[] = [];
@@ -150,9 +153,7 @@ function decodeMaskToMemberIds(mask: bigint, activeMembers: Member[]): string[] 
 /**
  * Part 1 (Continuous Date Range):
  * Uses BigInt bitmask rolling intersections across contiguous intervals [L, R].
- * - If `targetDurationDays > 0`, ranks all fixed-length K-day windows.
- * - Otherwise, filters to non-dominated continuous ranges and ranks by
- *   (attendeeCount DESC, dayCount DESC, startDate ASC).
+ * Ranks by (attendeeCount DESC, dayCount DESC, startDate ASC).
  */
 export function computeContinuousRangeHeatmap(
   dates: string[],
@@ -167,10 +168,8 @@ export function computeContinuousRangeHeatmap(
     dayIntensity[stat.date] = stat;
   }
 
-  const { activeMembers, memberDates, respondingCount } = buildActiveAvailabilityMap(
-    members,
-    availability,
-  );
+  const { activeMembers, memberDates, respondingCount } =
+    buildActiveAvailabilityMap(members, availability);
 
   const n = dates.length;
   if (n === 0 || activeMembers.length === 0) {
@@ -182,15 +181,17 @@ export function computeContinuousRangeHeatmap(
     };
   }
 
-  const dayMasks: bigint[] = dates.map((date) => {
+  const dayMasks: bigint[] = [];
+  for (const date of dates) {
     let mask = 0n;
     for (let i = 0; i < activeMembers.length; i++) {
-      if (memberDates.get(activeMembers[i].memberId)?.has(date)) {
+      const id = activeMembers[i].memberId;
+      if (memberDates.get(id)?.has(date)) {
         mask |= 1n << BigInt(i);
       }
     }
-    return mask;
-  });
+    dayMasks.push(mask);
+  }
 
   interface RawInterval {
     L: number;
@@ -249,7 +250,7 @@ export function computeContinuousRangeHeatmap(
     }
 
     // Keep only non-dominated intervals:
-    // Drop [L, R] if a strictly enclosing interval [L', R'] has >= attendeeCount.
+    // Drop [L, R] if a strictly enclosing interval has >= attendeeCount.
     for (const candidate of allIntervals) {
       let dominated = false;
       for (const other of allIntervals) {

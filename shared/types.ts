@@ -52,7 +52,7 @@ export interface Member {
 
 export interface AvailabilityRecord {
   memberId: string;
-  dates: string[]; // sorted YYYY-MM-DD
+  dates: string[]; // sorted YYYY-MM-DD (available)
   updatedAt: string;
 }
 

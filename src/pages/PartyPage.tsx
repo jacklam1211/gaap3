@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import {
   CalendarDays,
   CheckCircle2,
+  QrCode,
   Receipt,
   RefreshCw,
   Settings,
@@ -23,6 +24,7 @@ import { ConfettiBurst } from '@/components/common/ConfettiBurst';
 import { DatesTab } from '@/components/dates/DatesTab';
 import { ExpensesTab } from '@/components/expenses/ExpensesTab';
 import { HostControlsModal } from '@/components/party/HostControlsModal';
+import { InviteQrModal } from '@/components/party/InviteQrModal';
 import { PasscodeGate } from '@/components/party/PasscodeGate';
 import { WhoAreYouModal } from '@/components/party/WhoAreYouModal';
 import { SettleTab } from '@/components/settlement/SettleTab';
@@ -58,6 +60,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   const [currentMemberId, setCurrentMemberId] = useState<string | null>(null);
   const [showIdentityModal, setShowIdentityModal] = useState(false);
   const [showHostModal, setShowHostModal] = useState(false);
+  const [showQrModal, setShowQrModal] = useState(false);
   const [activeTab, setActiveTab] = useState<TabKey>('dates');
   const [celebrate, setCelebrate] = useState(false);
 
@@ -233,6 +236,14 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
               title={t('refresh')}
             >
               <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowQrModal(true)}
+              className="tap-pop rounded-xl border border-[#C1E9DF] bg-[#EAF7F4] p-2 text-[#1E5E52] hover:bg-[#D7F0E9]"
+              title={t('showQrCode')}
+            >
+              <QrCode className="h-4 w-4" />
             </button>
             <button
               type="button"
@@ -469,6 +480,16 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
             await loadParty();
           }}
           onClose={() => setShowHostModal(false)}
+        />
+      )}
+
+      {showQrModal && (
+        <InviteQrModal
+          title={state.config.title}
+          partyCode={state.config.partyCode}
+          inviteUrl={`${window.location.origin}/p/${state.config.partyCode}`}
+          onNotify={onNotify}
+          onClose={() => setShowQrModal(false)}
         />
       )}
 

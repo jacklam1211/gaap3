@@ -264,7 +264,12 @@ export const apiClient = {
     authSession?: HostAuthSession | null,
   ): Promise<AvailabilityRecord> {
     if (IS_MOCK_MODE) {
-      return mockStore.saveAvailability(code, memberId, dates, resolveClientAuthKey(authSession));
+      return mockStore.saveAvailability(
+        code,
+        memberId,
+        dates,
+        resolveClientAuthKey(authSession),
+      );
     }
     const headers = buildIdentityHeaders(authSession, passcode, true);
     const data = await apiFetch<{ availability: AvailabilityRecord }>(

@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
-import { CalendarCheck2, Check, Crown, Flame, Sparkles, Users, X } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { CalendarCheck2, CalendarPlus, Check, Crown, Flame, Pointer, Sparkles, Users, X } from 'lucide-react';
 import {
   computeContinuousRangeHeatmap,
   computeSingleDateHeatmap,
@@ -7,6 +7,7 @@ import {
 } from '@shared/dateFinder';
 import type { ContinuousRangeStat, PartyState } from '@shared/types';
 import { useI18n } from '@/i18n';
+import { downloadPartyIcs } from '@/utils/icsExport';
 
 interface DatesTabProps {
   state: PartyState;
@@ -43,6 +44,10 @@ function shortDayLabel(iso: string, locale: string): { day: string; month: strin
   };
 }
 
+type DragAction = 'add' | 'remove';
+
+const SWIPE_HINT_STORAGE_KEY = 'lets_party_seen_swipe_hint';
+
 export function DatesTab({
   state,
   currentMemberId,
@@ -64,6 +69,26 @@ export function DatesTab({
   const [minDaysFilter, setMinDaysFilter] = useState<number>(
     config.targetDurationDays > 0 ? config.targetDurationDays : 1,
   );
+  const [showSwipeHint, setShowSwipeHint] = useState<boolean>(() => {
+    try {
+      return localStorage.getItem(SWIPE_HINT_STORAGE_KEY) !== '1';
+    } catch {
+      return true;
+    }
+  });
+
+  const dismissSwipeHint = useCallback(() => {
+    setShowSwipeHint(false);
+    try {
+      localStorage.setItem(SWIPE_HINT_STORAGE_KEY, '1');
+    } catch {
+      /* ignore */
+    }
+  }, []);
+
+  // Drag-selection state refs for smooth pointermove across mouse & iOS touch
+  const dragActionRef = useRef<DragAction | null>(null);
+  const visitedInDragRef = useRef<Set<string>>(new Set());
 
   const candidateDates = useMemo(() => {
     if (!config.candidateStartDate || !config.candidateEndDate) return [];
@@ -117,13 +142,54 @@ export function DatesTab({
     [candidateDates, members, availability, config.targetDurationDays, minDaysFilter],
   );
 
-  const toggleDraftDate = (date: string) => {
+  const applyDragAction = useCallback((date: string, action: DragAction) => {
     setDraftDates((prev) => {
+      if (action === 'add') {
+        if (prev.has(date)) return prev;
+        const next = new Set(prev);
+        next.add(date);
+        return next;
+      }
+      if (!prev.has(date)) return prev;
       const next = new Set(prev);
-      if (next.has(date)) next.delete(date);
-      else next.add(date);
+      next.delete(date);
       return next;
     });
+  }, []);
+
+  useEffect(() => {
+    const endDrag = () => {
+      dragActionRef.current = null;
+      visitedInDragRef.current.clear();
+    };
+    window.addEventListener('pointerup', endDrag);
+    window.addEventListener('pointercancel', endDrag);
+    return () => {
+      window.removeEventListener('pointerup', endDrag);
+      window.removeEventListener('pointercancel', endDrag);
+    };
+  }, []);
+
+  const handleTilePointerDown = (date: string, e: React.PointerEvent) => {
+    e.preventDefault();
+    const action: DragAction = draftDates.has(date) ? 'remove' : 'add';
+    dragActionRef.current = action;
+    visitedInDragRef.current = new Set([date]);
+    applyDragAction(date, action);
+  };
+
+  const handleGridPointerMove = (e: React.PointerEvent) => {
+    const action = dragActionRef.current;
+    if (!action) return;
+    const el = document.elementFromPoint(e.clientX, e.clientY)?.closest('[data-date]');
+    const date = el?.getAttribute('data-date');
+    if (date && !visitedInDragRef.current.has(date)) {
+      visitedInDragRef.current.add(date);
+      applyDragAction(date, action);
+      if (showSwipeHint && visitedInDragRef.current.size >= 2) {
+        dismissSwipeHint();
+      }
+    }
   };
 
   const handleSave = async () => {
@@ -136,12 +202,17 @@ export function DatesTab({
     }
   };
 
+  const handleExportIcs = () => {
+    const url = `${window.location.origin}/p/${config.partyCode}`;
+    downloadPartyIcs(config, url);
+  };
+
   const hasConfirmed = Boolean(config.confirmedStartDate);
 
   if (config.dateMode === 'confirmed' && candidateDates.length === 0) {
     return (
       <div className="space-y-4">
-        <div className="rounded-3xl border border-[#C1E9DF] bg-[#EAF7F4] p-6 text-center space-y-2">
+        <div className="rounded-3xl border border-[#C1E9DF] bg-[#EAF7F4] p-6 text-center space-y-3">
           <CalendarCheck2 className="mx-auto h-10 w-10 text-[#27796A]" />
           <div className="text-xs font-extrabold uppercase tracking-wider text-[#1E5E52]">
             {t('confirmedDateBanner')}
@@ -151,6 +222,16 @@ export function DatesTab({
               ? `${config.confirmedStartDate} → ${config.confirmedEndDate}`
               : config.confirmedStartDate}
           </div>
+          {hasConfirmed && (
+            <button
+              type="button"
+              onClick={handleExportIcs}
+              className="tap-pop inline-flex items-center gap-1.5 rounded-2xl bg-[#27796A] px-4 py-2.5 text-xs font-extrabold text-white shadow-xs hover:bg-[#1F6357]"
+            >
+              <CalendarPlus className="h-4 w-4" />
+              <span>{t('addToCalendar')}</span>
+            </button>
+          )}
         </div>
       </div>
     );
@@ -163,7 +244,7 @@ export function DatesTab({
   return (
     <div className="space-y-4">
       {hasConfirmed && (
-        <div className="flex items-center justify-between rounded-2xl border border-[#C1E9DF] bg-[#EAF7F4] px-4 py-3">
+        <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#C1E9DF] bg-[#EAF7F4] px-4 py-3 flex-wrap">
           <div className="flex items-center gap-2.5">
             <CalendarCheck2 className="h-5 w-5 text-[#27796A] shrink-0" />
             <div>
@@ -177,6 +258,14 @@ export function DatesTab({
               </div>
             </div>
           </div>
+          <button
+            type="button"
+            onClick={handleExportIcs}
+            className="tap-pop inline-flex items-center gap-1.5 rounded-xl bg-white border border-[#C1E9DF] px-3 py-1.5 text-xs font-extrabold text-[#1E5E52] hover:bg-[#D7F0E9]"
+          >
+            <CalendarPlus className="h-3.5 w-3.5" />
+            <span>{t('addToCalendar')}</span>
+          </button>
         </div>
       )}
 
@@ -208,34 +297,78 @@ export function DatesTab({
 
       {viewMode === 'mine' ? (
         <div className="summer-card rounded-3xl p-4 space-y-4">
-          <div className="flex items-center justify-between">
+          <div className="flex items-center justify-between gap-2 flex-wrap">
             <p className="text-xs font-semibold text-[#5C6B7F]">{t('tapDatesHint')}</p>
             <span className="rounded-full bg-[#FFF2EE] border border-[#FFD8CC] px-2.5 py-0.5 text-xs font-extrabold text-[#A83825] tabular-nums">
               {draftDates.size} / {candidateDates.length}
             </span>
           </div>
 
+          {showSwipeHint && candidateDates.length >= 2 && (
+            <div className="rounded-2xl border border-[#CFE4F2] bg-[#F1F8FD] px-3 py-2.5 flex items-center gap-3">
+              <div aria-hidden="true" className="relative w-[74px] shrink-0 pb-2.5 pt-0.5">
+                <div className="grid grid-cols-3 gap-1">
+                  <div className="swipe-demo-tile-1 h-6 rounded-md border text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                    12
+                  </div>
+                  <div className="swipe-demo-tile-2 h-6 rounded-md border text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                    13
+                  </div>
+                  <div className="swipe-demo-tile-3 h-6 rounded-md border text-[10px] font-extrabold flex items-center justify-center tabular-nums">
+                    14
+                  </div>
+                </div>
+                <div className="swipe-demo-hand pointer-events-none absolute bottom-0 left-0 flex items-center justify-center rounded-full bg-white p-0.5 shadow-xs border border-[#CFE4F2] text-[#232B38]">
+                  <Pointer className="h-3.5 w-3.5" />
+                </div>
+              </div>
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-extrabold text-[#1E4F70]">{t('swipeHintTitle')}</div>
+                <div className="text-[11px] font-semibold text-[#4B6378] leading-snug">
+                  {t('swipeHintDesc')}
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={dismissSwipeHint}
+                aria-label={t('gotIt')}
+                title={t('gotIt')}
+                className="tap-pop shrink-0 rounded-full p-1 text-[#5C6B7F] hover:bg-white/80 hover:text-[#232B38]"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            </div>
+          )}
+
           <div>
             {weekdayHeader}
-            <div className="grid grid-cols-7 gap-1.5 sm:gap-2">
+            <div
+              onPointerMove={handleGridPointerMove}
+              className="grid grid-cols-7 gap-1.5 sm:gap-2 touch-none select-none"
+            >
               {Array.from({ length: leadingEmptyCount }).map((_, idx) => (
                 <div key={`empty-mine-${idx}`} aria-hidden="true" />
               ))}
               {candidateDates.map((date) => {
-                const selected = draftDates.has(date);
+                const isAvail = draftDates.has(date);
                 const lbl = shortDayLabel(date, locale);
                 return (
                   <button
                     key={date}
                     type="button"
-                    onClick={() => toggleDraftDate(date)}
-                    className={`tap-pop flex flex-col items-center justify-center rounded-2xl border py-2 sm:py-2.5 px-0.5 ${
-                      selected
+                    data-date={date}
+                    onPointerDown={(e) => handleTilePointerDown(date, e)}
+                    className={`tap-pop relative flex flex-col items-center justify-center rounded-2xl border py-2 sm:py-2.5 px-0.5 ${
+                      isAvail
                         ? 'border-[#A63521] bg-[#C2412B] text-white shadow-sm'
                         : 'border-[#E2E8F0] bg-[#F3F6FA] text-[#232B38] hover:border-[#C2412B]/45'
                     }`}
                   >
-                    <span className={`text-[9px] sm:text-[10px] font-bold ${selected ? 'text-white/90' : 'text-[#5C6B7F]'}`}>
+                    <span
+                      className={`text-[9px] sm:text-[10px] font-bold ${
+                        isAvail ? 'text-white/90' : 'text-[#5C6B7F]'
+                      }`}
+                    >
                       {lbl.month}
                     </span>
                     <span className="text-sm sm:text-base font-extrabold leading-tight tabular-nums">
@@ -409,9 +542,9 @@ export function DatesTab({
                   {singleResult.bestDates.map((d) => (
                     <div
                       key={d}
-                      className="flex items-center justify-between rounded-2xl border border-[#F6DF9F] bg-[#FEF6E0]/75 px-4 py-3"
+                      className="flex items-center justify-between rounded-2xl border border-[#F6DF9F] bg-[#FEF6E0]/75 px-4 py-3 gap-2 flex-wrap"
                     >
-                      <div className="flex items-center gap-2">
+                      <div className="flex items-center gap-2 flex-wrap">
                         <Crown className="h-4 w-4 text-[#B67A19] fill-[#F4C462]" />
                         <span className="font-extrabold text-[#232B38] tabular-nums">{d}</span>
                         <span className="text-xs font-bold text-[#1E5E52] tabular-nums">
@@ -509,7 +642,7 @@ export function DatesTab({
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-2 text-xs font-bold">
+                            <div className="flex items-center gap-2 text-xs font-bold flex-wrap">
                               <span className="rounded-full bg-[#EAF7F4] px-2.5 py-0.5 text-[#1E5E52] tabular-nums">
                                 {t('attendeesRatio', {
                                   a: r.attendeeCount,

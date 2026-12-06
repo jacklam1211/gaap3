@@ -1,5 +1,6 @@
-import { useCallback, useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { GoogleSignInModal } from '@/components/auth/GoogleSignInModal';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { I18nProvider } from '@/i18n';
 import { CreatePartyPage } from '@/pages/CreatePartyPage';
@@ -11,13 +12,22 @@ import {
   IS_MOCK_MODE,
   saveHostSession,
 } from '@/services/apiClient';
-import { signInHostWithGoogle, type HostAuthSession } from '@/services/googleDrive';
+import {
+  OneTapUnavailableError,
+  signInHostWithGoogle,
+  type HostAuthSession,
+} from '@/services/googleDrive';
 
 function AppShell() {
   const [hostSession, setHostSession] = useState<HostAuthSession | null>(() =>
     getSavedHostSession(),
   );
   const [toast, setToast] = useState('');
+  const [googleModalClientId, setGoogleModalClientId] = useState<string | null>(null);
+  const pendingAuthRef = useRef<{
+    resolve: (s: HostAuthSession) => void;
+    reject: (err: Error) => void;
+  } | null>(null);
 
   const notify = useCallback((msg: string) => {
     setToast(msg);
@@ -36,10 +46,20 @@ function AppShell() {
       return demo;
     }
     const cfg = await apiClient.getConfig();
-    const session = await signInHostWithGoogle(cfg.googleClientId);
-    saveHostSession(session);
-    setHostSession(session);
-    return session;
+    try {
+      const session = await signInHostWithGoogle(cfg.googleClientId);
+      saveHostSession(session);
+      setHostSession(session);
+      return session;
+    } catch (err) {
+      if (err instanceof OneTapUnavailableError) {
+        return new Promise<HostAuthSession>((resolve, reject) => {
+          pendingAuthRef.current = { resolve, reject };
+          setGoogleModalClientId(cfg.googleClientId);
+        });
+      }
+      throw err;
+    }
   }, [hostSession]);
 
   const handleHostSignIn = async () => {
@@ -89,6 +109,24 @@ function AppShell() {
           }
         />
       </Routes>
+
+      {googleModalClientId && (
+        <GoogleSignInModal
+          googleClientId={googleModalClientId}
+          onSuccess={(session) => {
+            saveHostSession(session);
+            setHostSession(session);
+            setGoogleModalClientId(null);
+            pendingAuthRef.current?.resolve(session);
+            pendingAuthRef.current = null;
+          }}
+          onCancel={() => {
+            setGoogleModalClientId(null);
+            pendingAuthRef.current?.reject(new Error('Google Sign-In cancelled'));
+            pendingAuthRef.current = null;
+          }}
+        />
+      )}
 
       {toast && (
         <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#232B38]/95 px-4 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md">
