@@ -1,5 +1,5 @@
 import { Link } from 'react-router-dom';
-import { Languages, LogIn, LogOut, PartyPopper, Sparkles } from 'lucide-react';
+import { CheckCheck, Languages, LogIn, LogOut, Sparkles } from 'lucide-react';
 import { useI18n } from '@/i18n';
 import { IS_MOCK_MODE } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
@@ -18,7 +18,7 @@ export function AppHeader({ hostSession, onHostSignIn, onHostSignOut }: AppHeade
       <div className="mx-auto flex max-w-3xl items-center justify-between px-4 py-3">
         <Link to="/" className="flex items-center gap-2.5 group tap-pop">
           <span className="flex h-9 w-9 items-center justify-center rounded-2xl bg-gradient-to-br from-[#FDE2D4] via-[#FED7C3] to-[#C2412B] text-white shadow-xs transition-transform group-hover:scale-105">
-            <PartyPopper className="h-5 w-5 text-[#A63521]" />
+            <CheckCheck className="h-5 w-5 text-[#A63521]" />
           </span>
           <div className="flex flex-col">
             <span className="text-base font-extrabold tracking-tight text-[#232B38] leading-none">

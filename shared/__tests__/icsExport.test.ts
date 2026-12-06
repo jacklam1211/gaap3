@@ -28,7 +28,7 @@ describe('buildPartyIcs', () => {
     expect(ics).toContain('DTSTART;VALUE=DATE:20261230');
     expect(ics).toContain('DTEND;VALUE=DATE:20270101');
     expect(ics).toContain('SUMMARY:Tokyo\\, BBQ\\; Night');
-    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\nLet\'s Party: https://lets-party.pages.dev/p/TOKYO26');
+    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\ngaap3: https://lets-party.pages.dev/p/TOKYO26');
     expect(ics).toContain('END:VCALENDAR');
   });
 });

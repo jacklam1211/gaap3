@@ -1,8 +1,8 @@
 import type { TranslationDict } from './en';
 
 export const zhTW: TranslationDict = {
-  appName: "Let's Party",
-  tagline: '輕鬆夾日子、記開支、一鍵計數結算。',
+  appName: 'gaap3',
+  tagline: '夾期夾錢，齊人出發。',
   demoBadge: '示範模式（本機）',
   hostSignIn: '主辦人登入',
   hostSignOut: '登出',

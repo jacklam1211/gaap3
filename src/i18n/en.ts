@@ -1,6 +1,6 @@
 export const en = {
-  appName: "Let's Party",
-  tagline: 'Find the best date, split every bill, settle up cleanly.',
+  appName: 'gaap3',
+  tagline: 'Sync your dates. Split the bill.',
   demoBadge: 'Demo Mode (Local)',
   hostSignIn: 'Host Sign In',
   hostSignOut: 'Sign Out',

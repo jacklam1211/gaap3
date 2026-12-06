@@ -35,18 +35,18 @@ export function buildPartyIcs(config: PartyConfig, partyUrl: string): string {
   const endIso = config.confirmedEndDate || startIso;
   const exclusiveEndIso = addOneUtcDay(endIso);
 
-  const descriptionParts = [config.description?.trim(), `Let's Party: ${partyUrl}`].filter(
+  const descriptionParts = [config.description?.trim(), `gaap3: ${partyUrl}`].filter(
     Boolean,
   );
 
   const lines = [
     'BEGIN:VCALENDAR',
     'VERSION:2.0',
-    'PRODID:-//Lets Party//Gathering Planner//EN',
+    'PRODID:-//gaap3//Gathering Planner//EN',
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    `UID:${config.partyCode}@lets-party.app`,
+    `UID:${config.partyCode}@gaap3.app`,
     `DTSTAMP:${formatUtcStamp()}`,
     `DTSTART;VALUE=DATE:${toIcsDate(startIso)}`,
     `DTEND;VALUE=DATE:${toIcsDate(exclusiveEndIso)}`,

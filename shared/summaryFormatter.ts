@@ -42,7 +42,7 @@ export function formatWhatsAppSummary(
   const lines: string[] = [];
 
   if (locale === 'zh-TW') {
-    lines.push(`🎉 Let's Party — ${config.title}`);
+    lines.push(`✓ gaap3 — ${config.title}`);
     lines.push(`📅 日期：${dateLabel}`);
     lines.push(
       `💰 總開支：${formatMinor(totalMinor, config.baseCurrency)}（${activeMembersCount} 人）`,
@@ -52,7 +52,7 @@ export function formatWhatsAppSummary(
       mode === 'simplified' ? '💸 結算方案（簡化轉帳）：' : '💸 結算方案（逐筆對帳）：',
     );
   } else {
-    lines.push(`🎉 Let's Party — ${config.title}`);
+    lines.push(`✓ gaap3 — ${config.title}`);
     lines.push(`📅 Dates: ${dateLabel}`);
     lines.push(
       `💰 Total Spent: ${formatMinor(totalMinor, config.baseCurrency)} (${activeMembersCount} people)`,

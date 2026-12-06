@@ -222,7 +222,7 @@ export async function createPartySpreadsheetInHostDrive(
       'Content-Type': 'application/json',
     },
     body: JSON.stringify({
-      name: `Let's Party — ${partyTitle}`,
+      name: `gaap3 — ${partyTitle}`,
       mimeType: 'application/vnd.google-apps.spreadsheet',
     }),
   });
