@@ -1,0 +1,112 @@
+import { useCallback, useState } from 'react';
+import { BrowserRouter, Route, Routes } from 'react-router-dom';
+import { AppHeader } from '@/components/layout/AppHeader';
+import { I18nProvider } from '@/i18n';
+import { CreatePartyPage } from '@/pages/CreatePartyPage';
+import { HomePage } from '@/pages/HomePage';
+import { PartyPage } from '@/pages/PartyPage';
+import {
+  apiClient,
+  getSavedHostSession,
+  IS_MOCK_MODE,
+  saveHostSession,
+} from '@/services/apiClient';
+import { signInHostWithGoogle, type HostAuthSession } from '@/services/googleDrive';
+
+function AppShell() {
+  const [hostSession, setHostSession] = useState<HostAuthSession | null>(() =>
+    getSavedHostSession(),
+  );
+  const [toast, setToast] = useState('');
+
+  const notify = useCallback((msg: string) => {
+    setToast(msg);
+    window.setTimeout(() => {
+      setToast((curr) => (curr === msg ? '' : curr));
+    }, 2600);
+  }, []);
+
+  const ensureHostSignIn = useCallback(async (): Promise<HostAuthSession> => {
+    if (hostSession && (!hostSession.expiresAtMs || hostSession.expiresAtMs > Date.now())) {
+      return hostSession;
+    }
+    if (IS_MOCK_MODE) {
+      const demo = apiClient.demoSignIn();
+      setHostSession(demo);
+      return demo;
+    }
+    const cfg = await apiClient.getConfig();
+    const session = await signInHostWithGoogle(cfg.googleClientId);
+    saveHostSession(session);
+    setHostSession(session);
+    return session;
+  }, [hostSession]);
+
+  const handleHostSignIn = async () => {
+    try {
+      await ensureHostSignIn();
+    } catch (err) {
+      notify(err instanceof Error ? err.message : 'Sign-in cancelled');
+    }
+  };
+
+  const handleHostSignOut = () => {
+    saveHostSession(null);
+    setHostSession(null);
+  };
+
+  return (
+    <div className="min-h-screen">
+      <AppHeader
+        hostSession={hostSession}
+        onHostSignIn={handleHostSignIn}
+        onHostSignOut={handleHostSignOut}
+      />
+
+      <Routes>
+        <Route
+          path="/"
+          element={<HomePage hostSession={hostSession} onNotify={notify} />}
+        />
+        <Route
+          path="/create"
+          element={
+            <CreatePartyPage
+              hostSession={hostSession}
+              onEnsureHostSignIn={ensureHostSignIn}
+              onNotify={notify}
+            />
+          }
+        />
+        <Route
+          path="/p/:code"
+          element={
+            <PartyPage
+              hostSession={hostSession}
+              onEnsureHostSignIn={ensureHostSignIn}
+              onNotify={notify}
+            />
+          }
+        />
+      </Routes>
+
+      {toast && (
+        <div className="fixed bottom-20 left-1/2 z-50 -translate-x-1/2 rounded-full bg-[#232B38]/95 px-4 py-2 text-xs font-bold text-white shadow-lg backdrop-blur-md">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}
+
+export function App() {
+  return (
+    <I18nProvider>
+      <BrowserRouter>
+        <AppShell />
+      </BrowserRouter>
+    </I18nProvider>
+  );
+}
+
+export default App;

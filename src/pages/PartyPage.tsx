@@ -1,0 +1,464 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import {
+  CalendarDays,
+  CheckCircle2,
+  Receipt,
+  RefreshCw,
+  Settings,
+  Share2,
+  UserCheck,
+  Wallet,
+} from 'lucide-react';
+import type {
+  Expense,
+  PasscodeChallenge,
+  PartyState,
+  PartyStatus,
+  ReceiptChunkPayload,
+  SettlementMode,
+  SettlementStatus,
+} from '@shared/types';
+import { ConfettiBurst } from '@/components/common/ConfettiBurst';
+import { DatesTab } from '@/components/dates/DatesTab';
+import { ExpensesTab } from '@/components/expenses/ExpensesTab';
+import { HostControlsModal } from '@/components/party/HostControlsModal';
+import { PasscodeGate } from '@/components/party/PasscodeGate';
+import { WhoAreYouModal } from '@/components/party/WhoAreYouModal';
+import { SettleTab } from '@/components/settlement/SettleTab';
+import { useI18n } from '@/i18n';
+import {
+  apiClient,
+  getSavedMemberId,
+  getSavedPasscode,
+  recordRecentParty,
+  saveMemberId,
+  savePasscode,
+} from '@/services/apiClient';
+import type { HostAuthSession } from '@/services/googleDrive';
+import { copyToClipboard } from '@/utils/clipboard';
+
+interface PartyPageProps {
+  hostSession: HostAuthSession | null;
+  onEnsureHostSignIn: () => Promise<HostAuthSession>;
+  onNotify: (msg: string) => void;
+}
+
+type TabKey = 'dates' | 'expenses' | 'settle';
+
+export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPageProps) {
+  const { code = '' } = useParams<{ code: string }>();
+  const partyCode = code.toUpperCase();
+  const { t } = useI18n();
+
+  const [state, setState] = useState<PartyState | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState('');
+  const [challenge, setChallenge] = useState<PasscodeChallenge | null>(null);
+  const [passcodeError, setPasscodeError] = useState(false);
+
+  const [currentMemberId, setCurrentMemberId] = useState<string | null>(() =>
+    getSavedMemberId(partyCode),
+  );
+  const [showIdentityModal, setShowIdentityModal] = useState(false);
+  const [showHostModal, setShowHostModal] = useState(false);
+  const [activeTab, setActiveTab] = useState<TabKey>('dates');
+  const [celebrate, setCelebrate] = useState(false);
+
+  const lastFetchAtRef = useRef(0);
+
+  const triggerCelebration = useCallback(() => {
+    setCelebrate(false);
+    window.setTimeout(() => setCelebrate(true), 10);
+    window.setTimeout(() => setCelebrate(false), 1200);
+  }, []);
+
+  const loadParty = useCallback(
+    async (passcodeOverride?: string) => {
+      setLoading(true);
+      setError('');
+      const passcode = passcodeOverride ?? getSavedPasscode(partyCode);
+      try {
+        const loaded = await apiClient.getParty(partyCode, passcode);
+        lastFetchAtRef.current = Date.now();
+        setState(loaded);
+        setChallenge(null);
+        setPasscodeError(false);
+
+        if (passcodeOverride) {
+          savePasscode(partyCode, passcodeOverride);
+        }
+
+        recordRecentParty({
+          partyCode: loaded.config.partyCode,
+          title: loaded.config.title,
+          hostName: loaded.hostName,
+          visitedAt: new Date().toISOString(),
+        });
+
+        if (loaded.config.status === 'active') {
+          setActiveTab((prev) =>
+            prev === 'dates' && loaded.config.dateMode === 'confirmed' ? 'expenses' : prev,
+          );
+        } else if (loaded.config.status === 'settling' || loaded.config.status === 'settled') {
+          setActiveTab((prev) => (prev === 'dates' ? 'settle' : prev));
+        }
+
+        const savedId = getSavedMemberId(partyCode);
+        const validSaved =
+          savedId && loaded.members.some((m) => m.memberId === savedId && m.isActive);
+        if (validSaved) {
+          setCurrentMemberId(savedId);
+        } else {
+          setCurrentMemberId(null);
+          setShowIdentityModal(true);
+        }
+      } catch (err) {
+        const e = err as Error & { status?: number; challenge?: PasscodeChallenge };
+        if (e.status === 401 && e.challenge) {
+          setChallenge(e.challenge);
+          if (passcodeOverride) setPasscodeError(true);
+        } else {
+          setError(e.message || 'Failed to load party');
+        }
+      } finally {
+        setLoading(false);
+      }
+    },
+    [partyCode],
+  );
+
+  useEffect(() => {
+    setCurrentMemberId(getSavedMemberId(partyCode));
+    loadParty();
+  }, [partyCode, loadParty]);
+
+  useEffect(() => {
+    const onFocus = () => {
+      if (Date.now() - lastFetchAtRef.current > 15_000 && !challenge) {
+        loadParty();
+      }
+    };
+    window.addEventListener('focus', onFocus);
+    return () => window.removeEventListener('focus', onFocus);
+  }, [loadParty, challenge]);
+
+  if (loading && !state && !challenge) {
+    return (
+      <div className="mx-auto max-w-3xl px-4 py-16 text-center text-sm font-bold text-[#5C6B7F]">
+        {t('loading')}
+      </div>
+    );
+  }
+
+  if (challenge) {
+    return (
+      <PasscodeGate
+        challenge={challenge}
+        error={passcodeError}
+        onUnlock={(pw) => loadParty(pw)}
+      />
+    );
+  }
+
+  if (error || !state) {
+    return (
+      <div className="mx-auto max-w-md px-4 py-16 text-center space-y-3">
+        <div className="rounded-3xl border border-[#FFD8CC] bg-[#FFF2EE] p-6 text-sm font-bold text-[#C2412B]">
+          {error || 'Party not found'}
+        </div>
+      </div>
+    );
+  }
+
+  const passcode = getSavedPasscode(partyCode);
+  const currentMember =
+    state.members.find((m) => m.memberId === currentMemberId && m.isActive) ?? null;
+  const isHost = Boolean(
+    (hostSession && hostSession.sub === state.config.hostSub) || currentMember?.isHost,
+  );
+
+  const ensureHost = async () => {
+    if (hostSession && hostSession.sub === state.config.hostSub) return hostSession;
+    return onEnsureHostSignIn();
+  };
+
+  const statusMeta: Record<PartyStatus, { label: string; cls: string }> = {
+    planning: {
+      label: t('statusPlanning'),
+      cls: 'bg-[#FEF6E0] text-[#8A5A10] border border-[#F6DF9F]',
+    },
+    active: {
+      label: t('statusActive'),
+      cls: 'bg-[#EAF7F4] text-[#1E5E52] border border-[#C1E9DF]',
+    },
+    settling: {
+      label: t('statusSettling'),
+      cls: 'bg-[#EBF5FB] text-[#235A78] border border-[#C5E2F5]',
+    },
+    settled: {
+      label: t('statusSettled'),
+      cls: 'bg-[#F3F6FA] text-[#5C6B7F] border border-[#E2E8F0]',
+    },
+  };
+
+  const badge = statusMeta[state.config.status];
+
+  return (
+    <div className="relative mx-auto max-w-3xl px-4 pt-4 pb-28 space-y-4">
+      <ConfettiBurst active={celebrate} />
+
+      {/* Party Header Card */}
+      <div className="summer-card rounded-3xl p-4 space-y-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              <h1 className="text-xl font-extrabold text-[#232B38] truncate">{state.config.title}</h1>
+              <span className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold ${badge.cls}`}>
+                {badge.label}
+              </span>
+            </div>
+            {state.config.description && (
+              <p className="text-xs text-[#5C6B7F] mt-1">{state.config.description}</p>
+            )}
+          </div>
+
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => loadParty()}
+              className="tap-pop rounded-xl border border-[#E2E8F0] bg-[#F3F6FA] p-2 text-[#5C6B7F] hover:bg-white"
+              title={t('refresh')}
+            >
+              <RefreshCw className={`h-4 w-4 ${loading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const inviteUrl = `${window.location.origin}/p/${state.config.partyCode}`;
+                const ok = await copyToClipboard(inviteUrl);
+                if (ok) onNotify(t('copied'));
+                else window.prompt(t('copyManualPrompt'), inviteUrl);
+              }}
+              className="tap-pop rounded-xl border border-[#FFD8CC] bg-[#FFF2EE] p-2 text-[#A83825] hover:bg-[#FFE6DE]"
+              title={t('copyInviteLink')}
+            >
+              <Share2 className="h-4 w-4" />
+            </button>
+            {isHost && (
+              <button
+                type="button"
+                onClick={() => setShowHostModal(true)}
+                className="tap-pop rounded-xl border border-[#E2E8F0] bg-[#F3F6FA] p-2 text-[#232B38] hover:bg-white"
+                title={t('hostControlsTitle')}
+              >
+                <Settings className="h-4 w-4" />
+              </button>
+            )}
+          </div>
+        </div>
+
+        {/* Active Identity Strip */}
+        <div className="flex items-center justify-between pt-2.5 border-t border-[#E2E8F0] text-xs">
+          <div className="flex items-center gap-2">
+            <UserCheck className="h-3.5 w-3.5 text-[#27796A]" />
+            {currentMember ? (
+              <span className="font-extrabold text-[#232B38]">{currentMember.displayName}</span>
+            ) : (
+              <span className="text-[#7D8B9E]">Guest</span>
+            )}
+            <span className="rounded-full bg-[#F3F6FA] border border-[#E2E8F0] px-2 py-0.5 text-[11px] font-bold text-[#5C6B7F]">
+              {state.config.partyCode}
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setShowIdentityModal(true)}
+            className="font-extrabold text-[#C2412B] hover:underline"
+          >
+            {t('switchPerson')}
+          </button>
+        </div>
+      </div>
+
+      {/* Tab Content */}
+      {activeTab === 'dates' && (
+        <DatesTab
+          state={state}
+          currentMemberId={currentMemberId}
+          isHost={isHost}
+          onSaveAvailability={async (dates) => {
+            if (!currentMemberId) return;
+            await apiClient.saveAvailability(partyCode, currentMemberId, dates, passcode);
+            await loadParty();
+            onNotify(t('availabilitySaved'));
+          }}
+          onConfirmDate={async (startDate, endDate) => {
+            const host = await ensureHost();
+            const updated = await apiClient.patchParty(partyCode, host, {
+              confirmedStartDate: startDate,
+              confirmedEndDate: endDate,
+              status: 'active',
+            });
+            setState(updated);
+            triggerCelebration();
+            onNotify(t('confirmedDateBanner'));
+          }}
+          onSkipToActive={async () => {
+            const host = await ensureHost();
+            const updated = await apiClient.patchParty(partyCode, host, { status: 'active' });
+            setState(updated);
+            setActiveTab('expenses');
+          }}
+        />
+      )}
+
+      {activeTab === 'expenses' && (
+        <ExpensesTab
+          state={state}
+          currentMemberId={currentMemberId}
+          passcode={passcode}
+          onCreateExpense={async (payload: {
+            item: string;
+            paidByMemberId: string;
+            originalAmount: string;
+            currency: string;
+            fxRate: string;
+            baseAmountMinor: number;
+            splitMemberIds: string[];
+            note: string;
+            receipt?: ReceiptChunkPayload;
+          }) => {
+            if (!currentMemberId) return;
+            await apiClient.createExpense(
+              partyCode,
+              { ...payload, createdByMemberId: currentMemberId },
+              passcode,
+            );
+            await loadParty();
+          }}
+          onUpdateExpense={async (expenseId: string, patch: Partial<Expense>) => {
+            await apiClient.updateExpense(partyCode, expenseId, patch, passcode);
+            await loadParty();
+          }}
+          onDeleteExpense={async (expenseId: string) => {
+            await apiClient.deleteExpense(partyCode, expenseId, passcode);
+            await loadParty();
+          }}
+        />
+      )}
+
+      {activeTab === 'settle' && (
+        <SettleTab
+          state={state}
+          currentMemberId={currentMemberId}
+          isHost={isHost}
+          onFinalizeSettlements={async (mode: SettlementMode) => {
+            const host = await ensureHost();
+            const updated = await apiClient.finalizeSettlements(partyCode, host, mode);
+            setState(updated);
+            if (updated.config.status === 'settled') {
+              triggerCelebration();
+            }
+          }}
+          onReopenParty={async () => {
+            const host = await ensureHost();
+            const updated = await apiClient.patchParty(partyCode, host, { status: 'active' });
+            setState(updated);
+          }}
+          onUpdateSettlementStatus={async (settlementId: string, status: SettlementStatus) => {
+            if (!currentMemberId) return;
+            const prevStatus = state.config.status;
+            const updated = await apiClient.updateSettlementStatus(
+              partyCode,
+              settlementId,
+              status,
+              currentMemberId,
+              passcode,
+            );
+            setState(updated);
+            if (prevStatus !== 'settled' && updated.config.status === 'settled') {
+              triggerCelebration();
+            }
+          }}
+          onNotify={onNotify}
+        />
+      )}
+
+      {/* Airy Frosted Glass Mobile Bottom Navigation */}
+      <nav className="fixed bottom-0 inset-x-0 z-30 border-t border-[#E2E8F0]/80 bg-white/88 backdrop-blur-xl safe-pb">
+        <div className="mx-auto flex max-w-3xl px-2 pt-1.5 pb-1 gap-1.5">
+          {[
+            { id: 'dates' as TabKey, label: t('tabDates'), icon: CalendarDays },
+            { id: 'expenses' as TabKey, label: t('tabExpenses'), icon: Receipt },
+            { id: 'settle' as TabKey, label: t('tabSettle'), icon: Wallet },
+          ].map((tab) => {
+            const Icon = tab.icon;
+            const active = activeTab === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setActiveTab(tab.id)}
+                className={`tap-pop flex flex-1 flex-col items-center justify-center gap-0.5 rounded-2xl py-2 text-[11px] font-extrabold transition ${
+                  active
+                    ? 'bg-[#FFF2EE] text-[#C2412B]'
+                    : 'text-[#5C6B7F] hover:bg-[#F3F6FA] hover:text-[#232B38]'
+                }`}
+              >
+                <Icon className={`h-5 w-5 ${active ? 'stroke-[2.5]' : ''}`} />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+        </div>
+      </nav>
+
+      {showIdentityModal && (
+        <WhoAreYouModal
+          members={state.members}
+          canDismiss={Boolean(currentMember)}
+          onSelectExisting={(memberId) => {
+            saveMemberId(partyCode, memberId);
+            setCurrentMemberId(memberId);
+            setShowIdentityModal(false);
+          }}
+          onJoinNew={async (displayName) => {
+            const added = await apiClient.addMember(partyCode, displayName, passcode);
+            saveMemberId(partyCode, added.memberId);
+            setCurrentMemberId(added.memberId);
+            setShowIdentityModal(false);
+            await loadParty();
+          }}
+          onClose={() => setShowIdentityModal(false)}
+        />
+      )}
+
+      {showHostModal && (
+        <HostControlsModal
+          state={state}
+          onUpdateSettings={async (patch) => {
+            const host = await ensureHost();
+            const updated = await apiClient.patchParty(partyCode, host, patch);
+            setState(updated);
+            if (patch.passcode === null) savePasscode(partyCode, '');
+            else if (patch.passcode) savePasscode(partyCode, patch.passcode);
+          }}
+          onRemoveMember={async (memberId) => {
+            const host = await ensureHost();
+            await apiClient.removeMember(partyCode, memberId, host);
+            await loadParty();
+          }}
+          onClose={() => setShowHostModal(false)}
+        />
+      )}
+
+      {state.config.status === 'settled' && activeTab === 'settle' && (
+        <div className="flex items-center justify-center gap-1.5 text-xs font-extrabold text-[#27796A] pt-1">
+          <CheckCircle2 className="h-4 w-4" />
+          <span>{t('statusSettled')}</span>
+        </div>
+      )}
+    </div>
+  );
+}

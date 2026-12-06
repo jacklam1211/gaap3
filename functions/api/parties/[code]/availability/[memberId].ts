@@ -1,0 +1,63 @@
+import {
+  appendRow,
+  findRowIndexById,
+  requirePartyAccess,
+  updateRange,
+} from '../../../_lib/sheets';
+import { errorResponse, jsonResponse, type Env } from '../../../_lib/types';
+
+const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
+  request,
+  env,
+  params,
+}) => {
+  const code = String(params.code ?? '');
+  const memberId = String(params.memberId ?? '');
+  const access = await requirePartyAccess(request, env, code);
+  if ('challenge' in access) return access.challenge;
+
+  let body: { dates?: string[] };
+  try {
+    body = (await request.json()) as { dates?: string[] };
+  } catch {
+    return errorResponse('Invalid JSON body', 400);
+  }
+
+  const cleanDates = Array.from(
+    new Set((body.dates ?? []).filter((d) => typeof d === 'string' && ISO_DATE_RE.test(d))),
+  ).sort();
+  const now = new Date().toISOString();
+
+  try {
+    const existingRow = await findRowIndexById(
+      env,
+      access.master.spreadsheetId,
+      'Availability',
+      memberId,
+    );
+    const datesJson = JSON.stringify(cleanDates);
+
+    if (existingRow) {
+      await updateRange(
+        env,
+        access.master.spreadsheetId,
+        `Availability!A${existingRow}:C${existingRow}`,
+        [[memberId, datesJson, now]],
+      );
+    } else {
+      await appendRow(env, access.master.spreadsheetId, 'Availability!A:C', [
+        memberId,
+        datesJson,
+        now,
+      ]);
+    }
+
+    return jsonResponse({
+      availability: { memberId, dates: cleanDates, updatedAt: now },
+    });
+  } catch (err) {
+    return errorResponse(err instanceof Error ? err.message : 'Failed to save availability', 500);
+  }
+};

@@ -1,0 +1,5 @@
+# Copy to .dev.vars for local `wrangler pages dev` testing (never commit .dev.vars)
+GOOGLE_CLIENT_ID="your-oauth-client-id.apps.googleusercontent.com"
+GOOGLE_SA_EMAIL="lets-party-bot@your-project.iam.gserviceaccount.com"
+GOOGLE_SA_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+MASTER_SPREADSHEET_ID="your-master-spreadsheet-id"

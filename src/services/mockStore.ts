@@ -1,0 +1,605 @@
+import { computePairwiseTransfers, computeSimplifiedTransfers } from '@shared/settlement';
+import type {
+  AvailabilityRecord,
+  DateMode,
+  Expense,
+  FxRateResponse,
+  Member,
+  PartyState,
+  PartyStatus,
+  PartySummary,
+  PublicConfig,
+  ReceiptChunkPayload,
+  SettlementMode,
+  SettlementStatus,
+} from '@shared/types';
+import { SUPPORTED_CURRENCIES } from '@shared/currencies';
+import type { HostAuthSession } from './googleDrive';
+
+const MOCK_DB_KEY = 'lets_party_mock_db_v1';
+
+interface MockDb {
+  parties: Record<string, PartyState>;
+  passcodes: Record<string, string>;
+  receipts: Record<string, { mimeType: string; dataUrl: string }>;
+}
+
+const AVATARS = ['#C2412B', '#27796A', '#2F7AA3', '#D4943A', '#7E6BA8', '#C95D78'];
+
+const MOCK_FX_TO_USD: Record<string, number> = {
+  USD: 1,
+  HKD: 7.78,
+  TWD: 32.1,
+  JPY: 151.5,
+  KRW: 1380,
+  EUR: 0.92,
+  GBP: 0.79,
+  SGD: 1.34,
+  THB: 34.5,
+  AUD: 1.53,
+  CAD: 1.39,
+  CNY: 7.22,
+  MYR: 4.42,
+};
+
+function uid(prefix: string): string {
+  return `${prefix}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function buildSeedDb(): MockDb {
+  const now = new Date().toISOString();
+
+  // Seed 1: Continuous date-range trip with multi-currency expenses
+  const tokyo: PartyState = {
+    spreadsheetId: 'mock_sheet_tokyo26',
+    hasPasscode: false,
+    hostName: 'Alex',
+    config: {
+      partyCode: 'TOKYO26',
+      title: 'Tokyo Year-End Trip',
+      description: 'Shinjuku izakaya, Shibuya shopping & Mt. Fuji day trip!',
+      hostSub: 'demo_host_sub',
+      hostMemberId: 'mem_alex',
+      status: 'planning',
+      dateMode: 'range',
+      candidateStartDate: '2026-12-18',
+      candidateEndDate: '2026-12-29',
+      targetDurationDays: 0,
+      confirmedStartDate: '',
+      confirmedEndDate: '',
+      baseCurrency: 'HKD',
+      settlementMode: 'simplified',
+      createdAt: now,
+      updatedAt: now,
+    },
+    members: [
+      { memberId: 'mem_alex', displayName: 'Alex', isHost: true, avatarColor: '#FF6B4A', joinedAt: now, isActive: true },
+      { memberId: 'mem_bella', displayName: 'Bella', isHost: false, avatarColor: '#3B82F6', joinedAt: now, isActive: true },
+      { memberId: 'mem_chris', displayName: 'Chris', isHost: false, avatarColor: '#10B981', joinedAt: now, isActive: true },
+      { memberId: 'mem_diana', displayName: 'Diana', isHost: false, avatarColor: '#8B5CF6', joinedAt: now, isActive: true },
+    ],
+    availability: [
+      {
+        memberId: 'mem_alex',
+        dates: ['2026-12-20', '2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
+        updatedAt: now,
+      },
+      {
+        memberId: 'mem_bella',
+        dates: ['2026-12-21', '2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-26'],
+        updatedAt: now,
+      },
+      {
+        memberId: 'mem_chris',
+        dates: ['2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25'],
+        updatedAt: now,
+      },
+      {
+        memberId: 'mem_diana',
+        dates: ['2026-12-22', '2026-12-23', '2026-12-24', '2026-12-25', '2026-12-26', '2026-12-27'],
+        updatedAt: now,
+      },
+    ],
+    expenses: [
+      {
+        expenseId: 'exp_deposit1',
+        item: 'Shinjuku Hotel Deposit',
+        paidByMemberId: 'mem_alex',
+        originalAmount: '32000',
+        currency: 'JPY',
+        fxRate: '0.05135',
+        baseAmountMinor: 164320,
+        splitMemberIds: ['mem_alex', 'mem_bella', 'mem_chris', 'mem_diana'],
+        receiptId: '',
+        note: 'Early booking deposit',
+        createdByMemberId: 'mem_alex',
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      },
+    ],
+    settlements: [],
+  };
+
+  // Seed 2: Classic A=$30, B=$9, C=$0 party for testing Simplified vs. Pairwise settlement
+  const bbq: PartyState = {
+    spreadsheetId: 'mock_sheet_bbq999',
+    hasPasscode: false,
+    hostName: 'A',
+    config: {
+      partyCode: 'BBQ999',
+      title: 'Rooftop BBQ Night',
+      description: 'Confirmed date & sample A=$30, B=$9, C=$0 split',
+      hostSub: 'demo_host_sub',
+      hostMemberId: 'mem_a',
+      status: 'active',
+      dateMode: 'confirmed',
+      candidateStartDate: '',
+      candidateEndDate: '',
+      targetDurationDays: 0,
+      confirmedStartDate: '2026-12-20',
+      confirmedEndDate: '2026-12-20',
+      baseCurrency: 'HKD',
+      settlementMode: 'simplified',
+      createdAt: now,
+      updatedAt: now,
+    },
+    members: [
+      { memberId: 'mem_a', displayName: 'Person A', isHost: true, avatarColor: '#FF6B4A', joinedAt: now, isActive: true },
+      { memberId: 'mem_b', displayName: 'Person B', isHost: false, avatarColor: '#3B82F6', joinedAt: now, isActive: true },
+      { memberId: 'mem_c', displayName: 'Person C', isHost: false, avatarColor: '#10B981', joinedAt: now, isActive: true },
+    ],
+    availability: [],
+    expenses: [
+      {
+        expenseId: 'exp_bbq1',
+        item: 'BBQ Food & Grill',
+        paidByMemberId: 'mem_a',
+        originalAmount: '30',
+        currency: 'HKD',
+        fxRate: '1',
+        baseAmountMinor: 3000,
+        splitMemberIds: ['mem_a', 'mem_b', 'mem_c'],
+        receiptId: '',
+        note: '',
+        createdByMemberId: 'mem_a',
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      },
+      {
+        expenseId: 'exp_bbq2',
+        item: 'Drinks & Ice',
+        paidByMemberId: 'mem_b',
+        originalAmount: '9',
+        currency: 'HKD',
+        fxRate: '1',
+        baseAmountMinor: 900,
+        splitMemberIds: ['mem_a', 'mem_b', 'mem_c'],
+        receiptId: '',
+        note: '',
+        createdByMemberId: 'mem_b',
+        createdAt: now,
+        updatedAt: now,
+        isDeleted: false,
+      },
+    ],
+    settlements: [],
+  };
+
+  return {
+    parties: {
+      TOKYO26: tokyo,
+      BBQ999: bbq,
+    },
+    passcodes: {},
+    receipts: {},
+  };
+}
+
+function loadDb(): MockDb {
+  const raw = localStorage.getItem(MOCK_DB_KEY);
+  if (!raw) {
+    const seed = buildSeedDb();
+    localStorage.setItem(MOCK_DB_KEY, JSON.stringify(seed));
+    return seed;
+  }
+  try {
+    return JSON.parse(raw) as MockDb;
+  } catch {
+    const seed = buildSeedDb();
+    localStorage.setItem(MOCK_DB_KEY, JSON.stringify(seed));
+    return seed;
+  }
+}
+
+function saveDb(db: MockDb): void {
+  localStorage.setItem(MOCK_DB_KEY, JSON.stringify(db));
+}
+
+export function resetMockDb(): void {
+  localStorage.removeItem(MOCK_DB_KEY);
+  loadDb();
+}
+
+export function createDemoHostSession(): HostAuthSession {
+  return {
+    idToken: 'mock_host_id_token',
+    sub: 'demo_host_sub',
+    name: 'Alex (Demo Host)',
+    email: 'alex@demo.local',
+    expiresAtMs: Date.now() + 86_400_000,
+  };
+}
+
+export const mockStore = {
+  getConfig(): PublicConfig {
+    return {
+      googleClientId: '',
+      serviceAccountEmail: 'mock-sa@lets-party.local',
+      supportedCurrencies: SUPPORTED_CURRENCIES,
+    };
+  },
+
+  getFx(from: string, to: string): FxRateResponse {
+    const f = from.toUpperCase();
+    const t = to.toUpperCase();
+    const fromUsd = MOCK_FX_TO_USD[f] ?? 1;
+    const toUsd = MOCK_FX_TO_USD[t] ?? 1;
+    const rate = f === t ? 1 : toUsd / fromUsd;
+    return {
+      from: f,
+      to: t,
+      rate: String(Number(rate.toFixed(6))),
+      source: 'mock-fx',
+      fetchedAt: new Date().toISOString(),
+    };
+  },
+
+  getMyParties(host: HostAuthSession): PartySummary[] {
+    const db = loadDb();
+    return Object.values(db.parties)
+      .filter((p) => p.config.hostSub === host.sub)
+      .map((p) => ({
+        partyCode: p.config.partyCode,
+        spreadsheetId: p.spreadsheetId,
+        title: p.config.title,
+        hostSub: p.config.hostSub,
+        hostName: p.hostName,
+        hostEmail: host.email,
+        status: p.config.status,
+        dateMode: p.config.dateMode,
+        baseCurrency: p.config.baseCurrency,
+        hasPasscode: p.hasPasscode,
+        memberCount: p.members.filter((m) => m.isActive).length,
+        createdAt: p.config.createdAt,
+        updatedAt: p.config.updatedAt,
+      }))
+      .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  },
+
+  getSeedPartySummaries(): PartySummary[] {
+    const db = loadDb();
+    return Object.values(db.parties).map((p) => ({
+      partyCode: p.config.partyCode,
+      spreadsheetId: p.spreadsheetId,
+      title: p.config.title,
+      hostSub: p.config.hostSub,
+      hostName: p.hostName,
+      hostEmail: '',
+      status: p.config.status,
+      dateMode: p.config.dateMode,
+      baseCurrency: p.config.baseCurrency,
+      hasPasscode: p.hasPasscode,
+      memberCount: p.members.filter((m) => m.isActive).length,
+      createdAt: p.config.createdAt,
+      updatedAt: p.config.updatedAt,
+    }));
+  },
+
+  createParty(
+    host: HostAuthSession,
+    input: {
+      title: string;
+      description?: string;
+      dateMode: DateMode;
+      candidateStartDate?: string;
+      candidateEndDate?: string;
+      targetDurationDays?: number;
+      confirmedStartDate?: string;
+      confirmedEndDate?: string;
+      baseCurrency: string;
+      passcode?: string;
+    },
+  ): { partyCode: string; state: PartyState } {
+    const db = loadDb();
+    const partyCode = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const now = new Date().toISOString();
+    const hostMemberId = uid('mem');
+    const status: PartyStatus = input.dateMode === 'confirmed' ? 'active' : 'planning';
+
+    const state: PartyState = {
+      spreadsheetId: `mock_sheet_${partyCode}`,
+      hasPasscode: Boolean(input.passcode?.trim()),
+      hostName: host.name,
+      config: {
+        partyCode,
+        title: input.title.trim(),
+        description: (input.description ?? '').trim(),
+        hostSub: host.sub,
+        hostMemberId,
+        status,
+        dateMode: input.dateMode,
+        candidateStartDate: input.dateMode === 'confirmed' ? '' : (input.candidateStartDate ?? ''),
+        candidateEndDate: input.dateMode === 'confirmed' ? '' : (input.candidateEndDate ?? ''),
+        targetDurationDays: input.dateMode === 'range' ? Number(input.targetDurationDays ?? 0) || 0 : 0,
+        confirmedStartDate: input.dateMode === 'confirmed' ? (input.confirmedStartDate ?? '') : '',
+        confirmedEndDate:
+          input.dateMode === 'confirmed'
+            ? input.confirmedEndDate || input.confirmedStartDate || ''
+            : '',
+        baseCurrency: input.baseCurrency.toUpperCase(),
+        settlementMode: 'simplified',
+        createdAt: now,
+        updatedAt: now,
+      },
+      members: [
+        {
+          memberId: hostMemberId,
+          displayName: host.name,
+          isHost: true,
+          avatarColor: AVATARS[0],
+          joinedAt: now,
+          isActive: true,
+        },
+      ],
+      availability: [],
+      expenses: [],
+      settlements: [],
+    };
+
+    db.parties[partyCode] = state;
+    if (input.passcode?.trim()) {
+      db.passcodes[partyCode] = input.passcode.trim();
+    }
+    saveDb(db);
+    return { partyCode, state };
+  },
+
+  getParty(code: string, passcode?: string): PartyState {
+    const db = loadDb();
+    const key = code.toUpperCase();
+    const party = db.parties[key];
+    if (!party) {
+      throw Object.assign(new Error('Party not found'), { status: 404 });
+    }
+    if (party.hasPasscode && db.passcodes[key] && db.passcodes[key] !== (passcode ?? '').trim()) {
+      throw Object.assign(new Error('Passcode required'), {
+        status: 401,
+        challenge: {
+          requiresPasscode: true,
+          title: party.config.title,
+          hostName: party.hostName,
+          partyCode: party.config.partyCode,
+        },
+      });
+    }
+    return party;
+  },
+
+  patchParty(
+    code: string,
+    patch: {
+      title?: string;
+      description?: string;
+      status?: PartyStatus;
+      confirmedStartDate?: string;
+      confirmedEndDate?: string;
+      settlementMode?: SettlementMode;
+      passcode?: string | null;
+    },
+  ): PartyState {
+    const db = loadDb();
+    const key = code.toUpperCase();
+    const party = db.parties[key];
+    if (!party) throw new Error('Party not found');
+
+    const now = new Date().toISOString();
+    party.config = {
+      ...party.config,
+      title: patch.title !== undefined ? patch.title.trim() || party.config.title : party.config.title,
+      description: patch.description !== undefined ? patch.description.trim() : party.config.description,
+      status: patch.status ?? party.config.status,
+      confirmedStartDate: patch.confirmedStartDate ?? party.config.confirmedStartDate,
+      confirmedEndDate: patch.confirmedEndDate ?? party.config.confirmedEndDate,
+      settlementMode: patch.settlementMode ?? party.config.settlementMode,
+      updatedAt: now,
+    };
+
+    if (patch.passcode === null || patch.passcode === '') {
+      delete db.passcodes[key];
+      party.hasPasscode = false;
+    } else if (typeof patch.passcode === 'string' && patch.passcode.trim()) {
+      db.passcodes[key] = patch.passcode.trim();
+      party.hasPasscode = true;
+    }
+
+    saveDb(db);
+    return party;
+  },
+
+  addMember(code: string, displayName: string): Member {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    const now = new Date().toISOString();
+    const member: Member = {
+      memberId: uid('mem'),
+      displayName: displayName.trim(),
+      isHost: false,
+      avatarColor: AVATARS[party.members.length % AVATARS.length],
+      joinedAt: now,
+      isActive: true,
+    };
+    party.members.push(member);
+    party.config.updatedAt = now;
+    saveDb(db);
+    return member;
+  },
+
+  removeMember(code: string, memberId: string): void {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    party.members = party.members.map((m) =>
+      m.memberId === memberId ? { ...m, isActive: false } : m,
+    );
+    saveDb(db);
+  },
+
+  saveAvailability(code: string, memberId: string, dates: string[]): AvailabilityRecord {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    const now = new Date().toISOString();
+    const rec: AvailabilityRecord = {
+      memberId,
+      dates: Array.from(new Set(dates)).sort(),
+      updatedAt: now,
+    };
+    const idx = party.availability.findIndex((a) => a.memberId === memberId);
+    if (idx >= 0) party.availability[idx] = rec;
+    else party.availability.push(rec);
+    saveDb(db);
+    return rec;
+  },
+
+  createExpense(
+    code: string,
+    body: {
+      item: string;
+      paidByMemberId: string;
+      originalAmount: string;
+      currency: string;
+      fxRate: string;
+      baseAmountMinor: number;
+      splitMemberIds: string[];
+      note?: string;
+      createdByMemberId: string;
+      receipt?: ReceiptChunkPayload;
+    },
+  ): Expense {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    if (party.config.status === 'settling' || party.config.status === 'settled') {
+      throw new Error('Expenses are locked during settlement');
+    }
+    const now = new Date().toISOString();
+    let receiptId = '';
+    if (body.receipt && body.receipt.chunks.length > 0) {
+      receiptId = uid('rcp');
+      db.receipts[receiptId] = {
+        mimeType: body.receipt.mimeType,
+        dataUrl: `data:${body.receipt.mimeType};base64,${body.receipt.chunks.join('')}`,
+      };
+    }
+
+    const exp: Expense = {
+      expenseId: uid('exp'),
+      item: body.item.trim(),
+      paidByMemberId: body.paidByMemberId,
+      originalAmount: body.originalAmount,
+      currency: body.currency.toUpperCase(),
+      fxRate: body.fxRate,
+      baseAmountMinor: body.baseAmountMinor,
+      splitMemberIds: body.splitMemberIds,
+      receiptId,
+      note: (body.note ?? '').trim(),
+      createdByMemberId: body.createdByMemberId,
+      createdAt: now,
+      updatedAt: now,
+      isDeleted: false,
+    };
+    party.expenses.push(exp);
+    saveDb(db);
+    return exp;
+  },
+
+  updateExpense(code: string, expenseId: string, patch: Partial<Expense>): Expense {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    const idx = party.expenses.findIndex((e) => e.expenseId === expenseId);
+    if (idx < 0) throw new Error('Expense not found');
+    party.expenses[idx] = {
+      ...party.expenses[idx],
+      ...patch,
+      updatedAt: new Date().toISOString(),
+    };
+    saveDb(db);
+    return party.expenses[idx];
+  },
+
+  deleteExpense(code: string, expenseId: string): void {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    party.expenses = party.expenses.map((e) =>
+      e.expenseId === expenseId ? { ...e, isDeleted: true, updatedAt: new Date().toISOString() } : e,
+    );
+    saveDb(db);
+  },
+
+  getReceiptDataUrl(receiptId: string): string {
+    const db = loadDb();
+    return db.receipts[receiptId]?.dataUrl ?? '';
+  },
+
+  finalizeSettlements(code: string, mode: SettlementMode): PartyState {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    const transfers =
+      mode === 'pairwise'
+        ? computePairwiseTransfers(party.members, party.expenses)
+        : computeSimplifiedTransfers(party.members, party.expenses);
+    party.settlements = transfers.map((t) => ({
+      settlementId: uid('stl'),
+      fromMemberId: t.fromMemberId,
+      toMemberId: t.toMemberId,
+      amountMinor: t.amountMinor,
+      mode,
+      status: 'pending',
+      markedByMemberId: '',
+      markedAt: '',
+      note: '',
+    }));
+    party.config.settlementMode = mode;
+    party.config.status = party.settlements.length === 0 ? 'settled' : 'settling';
+    party.config.updatedAt = new Date().toISOString();
+    saveDb(db);
+    return party;
+  },
+
+  updateSettlementStatus(
+    code: string,
+    settlementId: string,
+    status: SettlementStatus,
+    markedByMemberId: string,
+  ): PartyState {
+    const db = loadDb();
+    const party = db.parties[code.toUpperCase()];
+    if (!party) throw new Error('Party not found');
+    const now = new Date().toISOString();
+    party.settlements = party.settlements.map((s) =>
+      s.settlementId === settlementId ? { ...s, status, markedByMemberId, markedAt: now } : s,
+    );
+    const allConfirmed =
+      party.settlements.length > 0 && party.settlements.every((s) => s.status === 'confirmed');
+    party.config.status = allConfirmed ? 'settled' : 'settling';
+    party.config.updatedAt = now;
+    saveDb(db);
+    return party;
+  },
+};
