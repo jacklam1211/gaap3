@@ -86,7 +86,13 @@ function AppShell() {
       <Routes>
         <Route
           path="/"
-          element={<HomePage hostSession={hostSession} onNotify={notify} />}
+          element={
+            <HomePage
+              hostSession={hostSession}
+              onEnsureHostSignIn={ensureHostSignIn}
+              onNotify={notify}
+            />
+          }
         />
         <Route
           path="/create"

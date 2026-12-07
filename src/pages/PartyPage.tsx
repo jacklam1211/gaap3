@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { useParams } from 'react-router-dom';
+import { Link, useNavigate, useParams } from 'react-router-dom';
 import {
   CalendarDays,
   CheckCircle2,
@@ -33,6 +33,7 @@ import {
   apiClient,
   getSavedPasscode,
   recordRecentParty,
+  removeRecentParty,
   savePasscode,
 } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
@@ -49,6 +50,7 @@ type TabKey = 'dates' | 'expenses' | 'settle';
 export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPageProps) {
   const { code = '' } = useParams<{ code: string }>();
   const partyCode = code.toUpperCase();
+  const navigate = useNavigate();
   const { t } = useI18n();
 
   const [state, setState] = useState<PartyState | null>(null);
@@ -118,6 +120,9 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           setChallenge(e.challenge);
           if (passcodeOverride) setPasscodeError(true);
         } else {
+          if (e.status === 404) {
+            removeRecentParty(partyCode);
+          }
           setError(e.message || 'Failed to load party');
         }
       } finally {
@@ -161,10 +166,16 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
 
   if (error || !state) {
     return (
-      <div className="mx-auto max-w-md px-4 py-16 text-center space-y-3">
+      <div className="mx-auto max-w-md px-4 py-16 text-center space-y-4">
         <div className="rounded-3xl border border-[#FFD8CC] bg-[#FFF2EE] p-6 text-sm font-bold text-[#C2412B]">
           {error || 'Party not found'}
         </div>
+        <Link
+          to="/"
+          className="tap-pop inline-flex items-center justify-center rounded-2xl bg-[#232B38] px-5 py-2.5 text-xs font-extrabold text-white hover:bg-[#333E50]"
+        >
+          {t('backHome')}
+        </Link>
       </div>
     );
   }
@@ -478,6 +489,13 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
             const host = await ensureHost();
             await apiClient.removeMember(partyCode, memberId, host);
             await loadParty();
+          }}
+          onDeleteParty={async () => {
+            const host = await ensureHost();
+            await apiClient.deleteParty(partyCode, host);
+            setShowHostModal(false);
+            onNotify(t('partyDeleted'));
+            navigate('/', { replace: true });
           }}
           onClose={() => setShowHostModal(false)}
         />

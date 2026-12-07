@@ -2,6 +2,7 @@ import type { PartyStatus, SettlementMode } from '../../../../shared/types';
 import { hashPasscode } from '../../_lib/crypto';
 import { verifyHostIdToken } from '../../_lib/googleAuth';
 import {
+  deleteMasterParty,
   loadPartyState,
   lookupMasterParty,
   requirePartyAccess,
@@ -96,5 +97,28 @@ export const onRequestPatch: PagesFunction<Env, 'code'> = async ({ request, env,
     return jsonResponse({ state: updated });
   } catch (err) {
     return errorResponse(err instanceof Error ? err.message : 'Failed to update party', 500);
+  }
+};
+
+export const onRequestDelete: PagesFunction<Env, 'code'> = async ({ request, env, params }) => {
+  const code = String(params.code ?? '');
+  const host = await verifyHostIdToken(request.headers.get('Authorization'), env);
+  if (!host) {
+    return errorResponse('Google Host sign-in required', 401);
+  }
+
+  const master = await lookupMasterParty(env, code, true);
+  if (!master) {
+    return errorResponse('Party not found', 404);
+  }
+  if (master.hostSub !== host.sub) {
+    return errorResponse('Only the party Host can delete this party', 403);
+  }
+
+  try {
+    await deleteMasterParty(env, master.partyCode);
+    return jsonResponse({ deleted: true, partyCode: master.partyCode });
+  } catch (err) {
+    return errorResponse(err instanceof Error ? err.message : 'Failed to delete party', 500);
   }
 };

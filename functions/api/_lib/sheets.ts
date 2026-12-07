@@ -105,7 +105,9 @@ async function sheetsFetch<T>(
   });
   if (!res.ok) {
     const text = await res.text();
-    throw new Error(`Google Sheets API ${res.status}: ${text}`);
+    const err = new Error(`Google Sheets API ${res.status}: ${text}`) as Error & { status?: number };
+    err.status = res.status;
+    throw err;
   }
   return (await res.json()) as T;
 }
@@ -425,8 +427,27 @@ export async function appendMasterParty(env: Env, row: Omit<MasterPartyRow, 'row
   await invalidateMasterPartyCache(row.partyCode);
 }
 
+export async function findMasterPartyRowIndex(
+  env: Env,
+  partyCode: string,
+): Promise<number | null> {
+  const normalized = partyCode.trim().toUpperCase();
+  if (!normalized) return null;
+  const colValues = await getValues(env, env.MASTER_SPREADSHEET_ID, 'Parties!A2:A');
+  for (let i = 0; i < colValues.length; i++) {
+    if ((colValues[i]?.[0] ?? '').trim().toUpperCase() === normalized) {
+      return i + 2;
+    }
+  }
+  return null;
+}
+
 export async function updateMasterParty(env: Env, updated: MasterPartyRow): Promise<void> {
-  await updateRange(env, env.MASTER_SPREADSHEET_ID, `Parties!A${updated.rowIndex}:M${updated.rowIndex}`, [
+  const freshRowIndex = await findMasterPartyRowIndex(env, updated.partyCode);
+  if (!freshRowIndex) {
+    throw new Error('Party not found');
+  }
+  await updateRange(env, env.MASTER_SPREADSHEET_ID, `Parties!A${freshRowIndex}:M${freshRowIndex}`, [
     [
       updated.partyCode,
       updated.spreadsheetId,
@@ -444,6 +465,50 @@ export async function updateMasterParty(env: Env, updated: MasterPartyRow): Prom
     ],
   ]);
   await invalidateMasterPartyCache(updated.partyCode);
+}
+
+async function getSheetIdByTitle(
+  env: Env,
+  spreadsheetId: string,
+  title: string,
+): Promise<number> {
+  const meta = await sheetsFetch<{
+    sheets: { properties: { sheetId: number; title: string } }[];
+  }>(env, `/${spreadsheetId}?fields=sheets.properties`);
+  const found = meta.sheets.find((s) => s.properties.title === title);
+  if (!found) {
+    throw new Error(`Sheet tab "${title}" not found`);
+  }
+  return found.properties.sheetId;
+}
+
+export async function deleteMasterParty(env: Env, partyCode: string): Promise<boolean> {
+  const rowIndex = await findMasterPartyRowIndex(env, partyCode);
+  if (!rowIndex || rowIndex < 2) {
+    await invalidateMasterPartyCache(partyCode);
+    return false;
+  }
+
+  const sheetId = await getSheetIdByTitle(env, env.MASTER_SPREADSHEET_ID, 'Parties');
+  await sheetsFetch(env, `/${env.MASTER_SPREADSHEET_ID}:batchUpdate`, {
+    method: 'POST',
+    body: JSON.stringify({
+      requests: [
+        {
+          deleteDimension: {
+            range: {
+              sheetId,
+              dimension: 'ROWS',
+              startIndex: rowIndex - 1,
+              endIndex: rowIndex,
+            },
+          },
+        },
+      ],
+    }),
+  });
+  await invalidateMasterPartyCache(partyCode);
+  return true;
 }
 
 export async function requirePartyAccess(

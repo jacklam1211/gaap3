@@ -187,6 +187,35 @@ export const en = {
   removeMember: 'Remove',
   clearPasscode: 'Remove Passcode',
   updateSettingsBtn: 'Update Settings',
+  deleting: 'Deleting...',
+  dangerZone: 'Danger Zone',
+  deletePartyBtn: 'Delete Party',
+  deletePartyHint: 'Remove this party from gaap3 and disable its invite link.',
+  deletePartyConfirmTitle: 'Delete this party?',
+  deletePartyConfirmDesc:
+    'This removes "{title}" ({code}) from gaap3 and disables its invite link for all members.',
+  deletePartyDriveKeptNote:
+    'Your Google Sheet in Google Drive will remain untouched as a backup. You can re-import it anytime from Home.',
+  partyDeleted: 'Party deleted',
+
+  // Import Historical Spreadsheet
+  importPartyCta: 'Import Sheet',
+  importPartyTitle: 'Import Historical Spreadsheet',
+  importPartyDesc:
+    'Restore a gaap3 party spreadsheet from your Google Drive. Only the original Host can re-import it.',
+  loadDriveSheetsBtn: 'Browse My Google Drive',
+  loadingDriveSheets: 'Loading spreadsheets...',
+  noDriveSheetsFound: 'No spreadsheets found in your Google Drive.',
+  alreadyImportedBadge: 'Active',
+  importBtn: 'Import',
+  orPasteSheetUrl: 'Or paste Google Sheet URL / ID',
+  importSheetInputPlaceholder: 'https://docs.google.com/spreadsheets/d/...',
+  importPasscodeLabel: 'New Party Passcode (Optional)',
+  importPasscodePlaceholder: 'Leave blank for open invite link',
+  importPartyBtn: 'Import Spreadsheet',
+  importing: 'Importing...',
+  partyImported: 'Party "{code}" restored!',
+  partyImportedNewCode: 'Party restored with new invite code "{code}"',
 };
 
 export type TranslationDict = typeof en;

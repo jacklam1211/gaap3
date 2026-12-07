@@ -182,19 +182,10 @@ export async function renderGoogleSignInButton(
   }
 }
 
-/**
- * Requests a temporary `drive.file` access token from the Host, creates a new
- * Google Spreadsheet in their Drive, and shares writer permission with the
- * app's Service Account email.
- */
-export async function createPartySpreadsheetInHostDrive(
-  googleClientId: string,
-  serviceAccountEmail: string,
-  partyTitle: string,
-): Promise<string> {
+async function requestDriveFileAccessToken(googleClientId: string): Promise<string> {
   await loadGsiScript();
 
-  const accessToken = await new Promise<string>((resolve, reject) => {
+  return new Promise<string>((resolve, reject) => {
     const oauth2 = window.google?.accounts?.oauth2;
     if (!oauth2) {
       reject(new Error('Google OAuth2 client unavailable'));
@@ -213,6 +204,54 @@ export async function createPartySpreadsheetInHostDrive(
     });
     client.requestAccessToken({ prompt: '' });
   });
+}
+
+export interface DriveSpreadsheetFile {
+  id: string;
+  name: string;
+  createdTime?: string;
+  modifiedTime?: string;
+}
+
+/**
+ * Grants the app's Service Account writer permission on a single spreadsheet.
+ */
+export async function shareSpreadsheetWithServiceAccount(
+  accessToken: string,
+  spreadsheetId: string,
+  serviceAccountEmail: string,
+): Promise<void> {
+  const permRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?sendNotificationEmail=false`,
+    {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify({
+        type: 'user',
+        role: 'writer',
+        emailAddress: serviceAccountEmail,
+      }),
+    },
+  );
+  if (!permRes.ok) {
+    throw new Error(`Failed to share spreadsheet with Service Account (${permRes.status})`);
+  }
+}
+
+/**
+ * Requests a temporary `drive.file` access token from the Host, creates a new
+ * Google Spreadsheet in their Drive, and shares writer permission with the
+ * app's Service Account email.
+ */
+export async function createPartySpreadsheetInHostDrive(
+  googleClientId: string,
+  serviceAccountEmail: string,
+  partyTitle: string,
+): Promise<string> {
+  const accessToken = await requestDriveFileAccessToken(googleClientId);
 
   // 1. Create spreadsheet in Host's Drive
   const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
@@ -233,24 +272,31 @@ export async function createPartySpreadsheetInHostDrive(
   const spreadsheetId = fileJson.id;
 
   // 2. Grant Service Account writer permission on ONLY this spreadsheet
-  const permRes = await fetch(
-    `https://www.googleapis.com/drive/v3/files/${spreadsheetId}/permissions?sendNotificationEmail=false`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${accessToken}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        type: 'user',
-        role: 'writer',
-        emailAddress: serviceAccountEmail,
-      }),
-    },
-  );
-  if (!permRes.ok) {
-    throw new Error(`Failed to share spreadsheet with Service Account (${permRes.status})`);
-  }
+  await shareSpreadsheetWithServiceAccount(accessToken, spreadsheetId, serviceAccountEmail);
 
   return spreadsheetId;
+}
+
+/**
+ * Lists Google Spreadsheets created by or accessible to gaap3 in the Host's Drive.
+ */
+export async function listHostDriveSpreadsheets(
+  googleClientId: string,
+): Promise<{ files: DriveSpreadsheetFile[]; accessToken: string }> {
+  const accessToken = await requestDriveFileAccessToken(googleClientId);
+  const query = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false";
+  const params = new URLSearchParams({
+    q: query,
+    fields: 'files(id,name,createdTime,modifiedTime)',
+    orderBy: 'modifiedTime desc',
+    pageSize: '50',
+  });
+  const res = await fetch(`https://www.googleapis.com/drive/v3/files?${params.toString()}`, {
+    headers: { Authorization: `Bearer ${accessToken}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Failed to list Google Drive spreadsheets (${res.status})`);
+  }
+  const data = (await res.json()) as { files?: DriveSpreadsheetFile[] };
+  return { files: data.files ?? [], accessToken };
 }

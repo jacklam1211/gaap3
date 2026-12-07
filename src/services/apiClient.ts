@@ -1,3 +1,4 @@
+import { extractSpreadsheetId } from '@shared/spreadsheetId';
 import type {
   AvailabilityRecord,
   DateMode,
@@ -14,6 +15,9 @@ import type {
 } from '@shared/types';
 import {
   createPartySpreadsheetInHostDrive,
+  listHostDriveSpreadsheets,
+  shareSpreadsheetWithServiceAccount,
+  type DriveSpreadsheetFile,
   type HostAuthSession,
 } from './googleDrive';
 import { createDemoHostSession, mockStore } from './mockStore';
@@ -67,6 +71,12 @@ export function recordRecentParty(item: RecentPartyItem): void {
   localStorage.setItem(RECENT_PARTIES_KEY, JSON.stringify(next));
 }
 
+export function removeRecentParty(partyCode: string): void {
+  const normalized = partyCode.trim().toUpperCase();
+  const next = getRecentParties().filter((p) => p.partyCode.toUpperCase() !== normalized);
+  localStorage.setItem(RECENT_PARTIES_KEY, JSON.stringify(next));
+}
+
 export function getOrCreateGuestToken(): string {
   const existing = localStorage.getItem(GUEST_TOKEN_KEY);
   if (existing && existing.length >= 12) return existing;
@@ -116,9 +126,11 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
   if (!res.ok) {
     const err = new Error(String(data.error ?? `Request failed (${res.status})`)) as Error & {
       status?: number;
+      code?: string;
       challenge?: unknown;
     };
     err.status = res.status;
+    if (typeof data.code === 'string') err.code = data.code;
     if (data.requiresPasscode) err.challenge = data;
     throw err;
   }
@@ -220,6 +232,92 @@ export const apiClient = {
       body: JSON.stringify(patch),
     });
     return data.state;
+  },
+
+  async deleteParty(code: string, host: HostAuthSession): Promise<void> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) {
+      mockStore.deleteParty(normalized, host);
+      removeRecentParty(normalized);
+      savePasscode(normalized, '');
+      return;
+    }
+
+    await apiFetch(`/api/parties/${encodeURIComponent(normalized)}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${host.idToken}` },
+    });
+    removeRecentParty(normalized);
+    savePasscode(normalized, '');
+  },
+
+  async listHostDriveSpreadsheets(
+    host: HostAuthSession,
+  ): Promise<{ files: DriveSpreadsheetFile[]; accessToken?: string }> {
+    if (IS_MOCK_MODE) {
+      return { files: mockStore.listHostDriveSpreadsheets(host) };
+    }
+    const cfg = await this.getConfig();
+    return listHostDriveSpreadsheets(cfg.googleClientId);
+  },
+
+  async importParty(
+    host: HostAuthSession,
+    spreadsheetIdOrUrl: string,
+    options?: { passcode?: string; driveAccessToken?: string },
+  ): Promise<{ partyCode: string; state: PartyState; codeChanged: boolean }> {
+    const trimmedPasscode = options?.passcode?.trim() || undefined;
+    if (IS_MOCK_MODE) {
+      const res = mockStore.importParty(host, spreadsheetIdOrUrl, trimmedPasscode);
+      if (trimmedPasscode) {
+        savePasscode(res.partyCode, trimmedPasscode);
+      }
+      return res;
+    }
+
+    const doRequest = () =>
+      apiFetch<{ partyCode: string; state: PartyState; codeChanged: boolean }>(
+        '/api/parties/import',
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${host.idToken}`,
+          },
+          body: JSON.stringify({
+            spreadsheetId: spreadsheetIdOrUrl,
+            passcode: trimmedPasscode,
+          }),
+        },
+      );
+
+    let res: { partyCode: string; state: PartyState; codeChanged: boolean };
+    try {
+      res = await doRequest();
+    } catch (err) {
+      const e = err as Error & { status?: number; code?: string };
+      if (e.status === 403 && e.code === 'SHEET_ACCESS_DENIED' && options?.driveAccessToken) {
+        const extractedId = extractSpreadsheetId(spreadsheetIdOrUrl);
+        if (extractedId) {
+          const cfg = await this.getConfig();
+          await shareSpreadsheetWithServiceAccount(
+            options.driveAccessToken,
+            extractedId,
+            cfg.serviceAccountEmail,
+          );
+          res = await doRequest();
+        } else {
+          throw err;
+        }
+      } else {
+        throw err;
+      }
+    }
+
+    if (trimmedPasscode) {
+      savePasscode(res.partyCode, trimmedPasscode);
+    }
+    return res;
   },
 
   async addMember(

@@ -15,7 +15,8 @@ import type {
   SettlementStatus,
 } from '@shared/types';
 import { SUPPORTED_CURRENCIES } from '@shared/currencies';
-import type { HostAuthSession } from './googleDrive';
+import { extractSpreadsheetId } from '@shared/spreadsheetId';
+import type { DriveSpreadsheetFile, HostAuthSession } from './googleDrive';
 
 const MOCK_DB_KEY = 'lets_party_mock_db_v2';
 
@@ -24,6 +25,9 @@ interface MockDb {
   passcodes: Record<string, string>;
   receipts: Record<string, { mimeType: string; dataUrl: string }>;
   authKeys: Record<string, Record<string, string>>; // partyCode -> memberId -> authKey
+  archivedParties?: Record<string, PartyState>; // spreadsheetId -> PartyState
+  archivedReceipts?: Record<string, Record<string, { mimeType: string; dataUrl: string }>>; // spreadsheetId -> receiptId -> data
+  archivedAuthKeys?: Record<string, Record<string, string>>; // spreadsheetId -> memberId -> authKey
 }
 
 const AVATARS = ['#C2412B', '#27796A', '#2F7AA3', '#D4943A', '#7E6BA8', '#C95D78'];
@@ -189,6 +193,67 @@ function buildSeedDb(): MockDb {
     settlements: [],
   };
 
+  // Seed 3: Historical deleted/archived spreadsheet in Host's Drive for testing import
+  const osaka: PartyState = {
+    spreadsheetId: 'mock_sheet_osaka25',
+    hasPasscode: false,
+    hostName: 'Alex (Demo Host)',
+    config: {
+      partyCode: 'OSAKA25',
+      title: 'Osaka Food Tour',
+      description: 'Dotonbori takoyaki & Kuromon Market brunch',
+      hostSub: 'demo_host_sub',
+      hostMemberId: 'mem_osaka_alex',
+      status: 'settled',
+      dateMode: 'confirmed',
+      candidateStartDate: '',
+      candidateEndDate: '',
+      targetDurationDays: 0,
+      confirmedStartDate: '2026-10-10',
+      confirmedEndDate: '2026-10-13',
+      baseCurrency: 'HKD',
+      settlementMode: 'simplified',
+      createdAt: '2026-10-01T10:00:00.000Z',
+      updatedAt: '2026-10-15T12:00:00.000Z',
+    },
+    members: [
+      { memberId: 'mem_osaka_alex', displayName: 'Alex (Demo Host)', isHost: true, avatarColor: '#C2412B', joinedAt: '2026-10-01T10:00:00.000Z', isActive: true, authMode: 'google' },
+      { memberId: 'mem_osaka_eva', displayName: 'Eva', isHost: false, avatarColor: '#27796A', joinedAt: '2026-10-01T10:05:00.000Z', isActive: true, authMode: 'guest' },
+    ],
+    availability: [],
+    expenses: [
+      {
+        expenseId: 'exp_osaka1',
+        item: 'Kuromon Seafood Lunch',
+        paidByMemberId: 'mem_osaka_alex',
+        originalAmount: '9600',
+        currency: 'JPY',
+        fxRate: '0.051',
+        baseAmountMinor: 48960,
+        splitMemberIds: ['mem_osaka_alex', 'mem_osaka_eva'],
+        receiptId: '',
+        note: 'Shared sashimi platter',
+        createdByMemberId: 'mem_osaka_alex',
+        createdAt: '2026-10-11T05:00:00.000Z',
+        updatedAt: '2026-10-11T05:00:00.000Z',
+        isDeleted: false,
+      },
+    ],
+    settlements: [
+      {
+        settlementId: 'stl_osaka1',
+        fromMemberId: 'mem_osaka_eva',
+        toMemberId: 'mem_osaka_alex',
+        amountMinor: 24480,
+        mode: 'simplified',
+        status: 'confirmed',
+        markedByMemberId: 'mem_osaka_alex',
+        markedAt: '2026-10-14T08:00:00.000Z',
+        note: '',
+      },
+    ],
+  };
+
   return {
     parties: {
       TOKYO26: tokyo,
@@ -207,6 +272,16 @@ function buildSeedDb(): MockDb {
         mem_a: 'google:demo_host_sub',
         mem_b: 'guest:seed_b',
         mem_c: 'guest:seed_c',
+      },
+    },
+    archivedParties: {
+      mock_sheet_osaka25: osaka,
+    },
+    archivedReceipts: {},
+    archivedAuthKeys: {
+      mock_sheet_osaka25: {
+        mem_osaka_alex: 'google:demo_host_sub',
+        mem_osaka_eva: 'guest:seed_osaka_eva',
       },
     },
   };
@@ -451,6 +526,148 @@ export const mockStore = {
 
     saveDb(db);
     return party;
+  },
+
+  deleteParty(code: string, host: HostAuthSession): void {
+    const db = loadDb();
+    const key = code.toUpperCase();
+    const party = db.parties[key];
+    if (!party) {
+      throw Object.assign(new Error('Party not found'), { status: 404 });
+    }
+    if (party.config.hostSub !== host.sub) {
+      throw Object.assign(new Error('Only the party Host can delete this party'), { status: 403 });
+    }
+
+    db.archivedParties = db.archivedParties ?? {};
+    db.archivedReceipts = db.archivedReceipts ?? {};
+    db.archivedAuthKeys = db.archivedAuthKeys ?? {};
+
+    const snapshotReceipts: Record<string, { mimeType: string; dataUrl: string }> = {};
+    for (const exp of party.expenses) {
+      if (exp.receiptId) {
+        if (db.receipts[exp.receiptId]) {
+          snapshotReceipts[exp.receiptId] = db.receipts[exp.receiptId];
+        }
+        delete db.receipts[exp.receiptId];
+      }
+    }
+
+    db.archivedParties[party.spreadsheetId] = {
+      ...party,
+      hasPasscode: false,
+      config: { ...party.config },
+    };
+    db.archivedReceipts[party.spreadsheetId] = snapshotReceipts;
+    if (db.authKeys?.[key]) {
+      db.archivedAuthKeys[party.spreadsheetId] = { ...db.authKeys[key] };
+    }
+
+    delete db.parties[key];
+    delete db.passcodes[key];
+    if (db.authKeys) {
+      delete db.authKeys[key];
+    }
+    saveDb(db);
+  },
+
+  listHostDriveSpreadsheets(host: HostAuthSession): DriveSpreadsheetFile[] {
+    const db = loadDb();
+    const byId = new Map<string, PartyState>();
+    for (const p of Object.values(db.archivedParties ?? {})) {
+      if (p.config.hostSub === host.sub) byId.set(p.spreadsheetId, p);
+    }
+    for (const p of Object.values(db.parties)) {
+      if (p.config.hostSub === host.sub) byId.set(p.spreadsheetId, p);
+    }
+    return Array.from(byId.values())
+      .map((p) => ({
+        id: p.spreadsheetId,
+        name: `gaap3 — ${p.config.title}`,
+        createdTime: p.config.createdAt,
+        modifiedTime: p.config.updatedAt,
+      }))
+      .sort((a, b) => (b.modifiedTime ?? '').localeCompare(a.modifiedTime ?? ''));
+  },
+
+  importParty(
+    host: HostAuthSession,
+    spreadsheetIdOrUrl: string,
+    passcode?: string,
+  ): { partyCode: string; state: PartyState; codeChanged: boolean } {
+    const db = loadDb();
+    const spreadsheetId = extractSpreadsheetId(spreadsheetIdOrUrl);
+    if (!spreadsheetId) {
+      throw Object.assign(new Error('Invalid Google Spreadsheet URL or ID'), { status: 400 });
+    }
+
+    const activeDup = Object.values(db.parties).find((p) => p.spreadsheetId === spreadsheetId);
+    if (activeDup) {
+      if (activeDup.config.hostSub === host.sub) {
+        throw Object.assign(new Error('This spreadsheet is already imported'), {
+          status: 409,
+          partyCode: activeDup.config.partyCode,
+        });
+      }
+      throw Object.assign(new Error('Only the original party Host can import this spreadsheet'), {
+        status: 403,
+      });
+    }
+
+    const archived = db.archivedParties?.[spreadsheetId];
+    if (!archived) {
+      throw Object.assign(new Error('Spreadsheet not found in Google Drive'), { status: 404 });
+    }
+    if (archived.config.hostSub !== host.sub) {
+      throw Object.assign(new Error('Only the original party Host can import this spreadsheet'), {
+        status: 403,
+      });
+    }
+
+    const rawCode = archived.config.partyCode.trim().toUpperCase();
+    let partyCode = rawCode;
+    let codeChanged = false;
+    if (!/^[A-Z0-9]{4,16}$/.test(rawCode) || db.parties[rawCode]) {
+      do {
+        partyCode = Math.random().toString(36).slice(2, 10).toUpperCase().padEnd(8, 'X').slice(0, 8);
+      } while (db.parties[partyCode]);
+      codeChanged = true;
+    }
+
+    const now = new Date().toISOString();
+    const trimmedPasscode = passcode?.trim() ?? '';
+    const restored: PartyState = {
+      ...archived,
+      hasPasscode: Boolean(trimmedPasscode),
+      config: {
+        ...archived.config,
+        partyCode,
+        updatedAt: now,
+      },
+    };
+
+    db.parties[partyCode] = restored;
+    db.authKeys = db.authKeys ?? {};
+    db.authKeys[partyCode] = { ...(db.archivedAuthKeys?.[spreadsheetId] ?? {}) };
+    for (const [rid, rval] of Object.entries(db.archivedReceipts?.[spreadsheetId] ?? {})) {
+      db.receipts[rid] = rval;
+    }
+    if (trimmedPasscode) {
+      db.passcodes[partyCode] = trimmedPasscode;
+    } else {
+      delete db.passcodes[partyCode];
+    }
+
+    if (db.archivedParties) delete db.archivedParties[spreadsheetId];
+    if (db.archivedReceipts) delete db.archivedReceipts[spreadsheetId];
+    if (db.archivedAuthKeys) delete db.archivedAuthKeys[spreadsheetId];
+
+    saveDb(db);
+    return {
+      partyCode,
+      state: { ...restored, currentMemberId: restored.config.hostMemberId },
+      codeChanged,
+    };
   },
 
   addMember(code: string, displayName: string, authMode: AuthMode, authKey: string): Member {

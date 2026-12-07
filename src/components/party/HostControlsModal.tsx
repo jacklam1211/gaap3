@@ -3,6 +3,7 @@ import { ExternalLink, Trash2, X } from 'lucide-react';
 import type { PartyState } from '@shared/types';
 import { useI18n } from '@/i18n';
 import { IS_MOCK_MODE } from '@/services/apiClient';
+import { DeletePartyConfirmModal } from './DeletePartyConfirmModal';
 
 interface HostControlsModalProps {
   state: PartyState;
@@ -12,6 +13,7 @@ interface HostControlsModalProps {
     passcode?: string | null;
   }) => Promise<void>;
   onRemoveMember: (memberId: string) => Promise<void>;
+  onDeleteParty: () => Promise<void>;
   onClose: () => void;
 }
 
@@ -19,6 +21,7 @@ export function HostControlsModal({
   state,
   onUpdateSettings,
   onRemoveMember,
+  onDeleteParty,
   onClose,
 }: HostControlsModalProps) {
   const { t } = useI18n();
@@ -26,8 +29,20 @@ export function HostControlsModal({
   const [description, setDescription] = useState(state.config.description);
   const [newPasscode, setNewPasscode] = useState('');
   const [saving, setSaving] = useState(false);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
 
   const activeMembers = state.members.filter((m) => m.isActive);
+
+  if (showDeleteConfirm) {
+    return (
+      <DeletePartyConfirmModal
+        partyCode={state.config.partyCode}
+        title={state.config.title}
+        onConfirm={onDeleteParty}
+        onClose={() => setShowDeleteConfirm(false)}
+      />
+    );
+  }
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -157,6 +172,23 @@ export function HostControlsModal({
                 )}
               </div>
             ))}
+          </div>
+        </div>
+
+        <div className="space-y-2.5 pt-3 border-t border-[#E2E8F0]">
+          <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#C2412B]">
+            {t('dangerZone')}
+          </h3>
+          <div className="flex items-center justify-between gap-3 rounded-2xl border border-[#FFD8CC] bg-[#FFF2EE] p-3.5">
+            <p className="text-xs font-semibold text-[#5C6B7F]">{t('deletePartyHint')}</p>
+            <button
+              type="button"
+              onClick={() => setShowDeleteConfirm(true)}
+              className="tap-pop inline-flex items-center gap-1.5 rounded-xl bg-[#C2412B] px-3 py-2 text-xs font-extrabold text-white hover:bg-[#A63521] shrink-0"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              <span>{t('deletePartyBtn')}</span>
+            </button>
           </div>
         </div>
       </div>

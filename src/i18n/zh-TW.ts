@@ -189,4 +189,33 @@ export const zhTW: TranslationDict = {
   removeMember: '移除',
   clearPasscode: '清除密碼',
   updateSettingsBtn: '更新設定',
+  deleting: '刪除中...',
+  dangerZone: '危險操作',
+  deletePartyBtn: '刪除派對',
+  deletePartyHint: '從 gaap3 移除此派對並停用邀請連結。',
+  deletePartyConfirmTitle: '確定刪除此派對？',
+  deletePartyConfirmDesc:
+    '這會將「{title}」（{code}）從 gaap3 移除，並停用所有成員的邀請連結。',
+  deletePartyDriveKeptNote:
+    '你 Google Drive 中的試算表會完整保留作為備份，不會被刪除。你隨時可以從首頁重新匯入。',
+  partyDeleted: '派對已刪除',
+
+  // Import Historical Spreadsheet
+  importPartyCta: '匯入歷史試算表',
+  importPartyTitle: '匯入歷史派對試算表',
+  importPartyDesc:
+    '從你的 Google Drive 還原曾建立或移除的 gaap3 派對試算表。僅限原主辦人匯入。',
+  loadDriveSheetsBtn: '瀏覽我的 Google Drive',
+  loadingDriveSheets: '正在讀取試算表...',
+  noDriveSheetsFound: '在你的 Google Drive 找不到相關試算表。',
+  alreadyImportedBadge: '已存在',
+  importBtn: '匯入',
+  orPasteSheetUrl: '或貼上 Google 試算表網址 / ID',
+  importSheetInputPlaceholder: 'https://docs.google.com/spreadsheets/d/...',
+  importPasscodeLabel: '設定新派對密碼（選填）',
+  importPasscodePlaceholder: '留空代表公開邀請連結',
+  importPartyBtn: '匯入試算表',
+  importing: '匯入中...',
+  partyImported: '已還原派對「{code}」！',
+  partyImportedNewCode: '已還原派對，新邀請碼為「{code}」',
 };
