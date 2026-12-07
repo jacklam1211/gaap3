@@ -20,7 +20,7 @@ import type {
 import { SUPPORTED_CURRENCIES } from '@shared/currencies';
 import type { HostAuthSession } from './googleDrive';
 
-const MOCK_DB_KEY = 'gaap3_mock_db_v2';
+const MOCK_DB_KEY = 'gaap3_mock_db_v3';
 
 interface MockDb {
   squads: Record<string, SquadState>;
@@ -271,7 +271,18 @@ function loadDb(): MockDb {
     return seed;
   }
   try {
-    return JSON.parse(raw) as MockDb;
+    const parsed = JSON.parse(raw) as Partial<MockDb> | null;
+    if (!parsed || typeof parsed !== 'object' || !parsed.squads || typeof parsed.squads !== 'object') {
+      const seed = buildSeedDb();
+      localStorage.setItem(MOCK_DB_KEY, JSON.stringify(seed));
+      return seed;
+    }
+    return {
+      squads: parsed.squads,
+      passcodes: parsed.passcodes ?? {},
+      receipts: parsed.receipts ?? {},
+      authKeys: parsed.authKeys ?? {},
+    };
   } catch {
     const seed = buildSeedDb();
     localStorage.setItem(MOCK_DB_KEY, JSON.stringify(seed));

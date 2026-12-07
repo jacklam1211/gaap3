@@ -1,4 +1,4 @@
-import { useCallback, useRef, useState } from 'react';
+import { Component, useCallback, useRef, useState, type ReactNode } from 'react';
 import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { GoogleSignInModal } from '@/components/auth/GoogleSignInModal';
 import { AppHeader } from '@/components/layout/AppHeader';
@@ -145,13 +145,49 @@ function AppShell() {
   );
 }
 
+class AppErrorBoundary extends Component<
+  { children: ReactNode },
+  { error: Error | null }
+> {
+  state: { error: Error | null } = { error: null };
+
+  static getDerivedStateFromError(error: Error) {
+    return { error };
+  }
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen flex items-center justify-center px-4">
+          <div className="summer-card max-w-md w-full rounded-3xl p-6 text-center space-y-4">
+            <h1 className="text-lg font-extrabold text-[#232B38]">Something went wrong</h1>
+            <p className="text-xs font-semibold text-[#5C6B7F] break-words">
+              {this.state.error.message}
+            </p>
+            <button
+              type="button"
+              onClick={() => window.location.reload()}
+              className="tap-pop rounded-2xl bg-[#C2412B] px-5 py-2.5 text-xs font-extrabold text-white hover:bg-[#A63521]"
+            >
+              Reload
+            </button>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function App() {
   return (
-    <I18nProvider>
-      <BrowserRouter>
-        <AppShell />
-      </BrowserRouter>
-    </I18nProvider>
+    <AppErrorBoundary>
+      <I18nProvider>
+        <BrowserRouter>
+          <AppShell />
+        </BrowserRouter>
+      </I18nProvider>
+    </AppErrorBoundary>
   );
 }
 

@@ -157,7 +157,12 @@ export function getRecentSquads(): RecentSquadItem[] {
   const raw = localStorage.getItem(RECENT_SQUADS_KEY);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as RecentSquadItem[];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (item): item is RecentSquadItem =>
+        Boolean(item) && typeof item === 'object' && typeof item.squadCode === 'string',
+    );
   } catch {
     return [];
   }
