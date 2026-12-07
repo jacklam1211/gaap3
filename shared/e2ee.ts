@@ -1,6 +1,6 @@
 const CROCKFORD_ALPHABET = '23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
 
-export const PARTY_KEY_BYTES = 32;
+export const SQUAD_KEY_BYTES = 32;
 export const IV_BYTES = 12;
 export const PASSCODE_SALT_BYTES = 16;
 export const PBKDF2_ITERATIONS = 310_000;
@@ -62,7 +62,7 @@ export function base64ToBytes(input: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
-export function generateClientPartyCode(length = 8): string {
+export function generateClientSquadCode(length = 8): string {
   const bytes = allocBytes(length);
   crypto.getRandomValues(bytes);
   let code = '';
@@ -72,7 +72,9 @@ export function generateClientPartyCode(length = 8): string {
   return code;
 }
 
-export function generateClientId(prefix: 'mem' | 'exp' | 'rcp' | 'stl'): string {
+export function generateClientId(
+  prefix: 'mem' | 'exp' | 'rcp' | 'stl' | 'brg' | 'pol',
+): string {
   const bytes = allocBytes(8);
   crypto.getRandomValues(bytes);
   const hex = Array.from(bytes)
@@ -81,26 +83,26 @@ export function generateClientId(prefix: 'mem' | 'exp' | 'rcp' | 'stl'): string 
   return `${prefix}_${hex}`;
 }
 
-export function isValidPartyKeyString(raw: string): boolean {
+export function isValidSquadKeyString(raw: string): boolean {
   try {
-    return base64UrlToBytes(raw).length === PARTY_KEY_BYTES;
+    return base64UrlToBytes(raw).length === SQUAD_KEY_BYTES;
   } catch {
     return false;
   }
 }
 
-export async function generatePartyKey(): Promise<{ rawBase64Url: string; key: CryptoKey }> {
-  const raw = allocBytes(PARTY_KEY_BYTES);
+export async function generateSquadKey(): Promise<{ rawBase64Url: string; key: CryptoKey }> {
+  const raw = allocBytes(SQUAD_KEY_BYTES);
   crypto.getRandomValues(raw);
   const rawBase64Url = bytesToBase64Url(raw);
-  const key = await importPartyKey(rawBase64Url);
+  const key = await importSquadKey(rawBase64Url);
   return { rawBase64Url, key };
 }
 
-export async function importPartyKey(rawBase64Url: string): Promise<CryptoKey> {
+export async function importSquadKey(rawBase64Url: string): Promise<CryptoKey> {
   const raw = base64UrlToBytes(rawBase64Url);
-  if (raw.length !== PARTY_KEY_BYTES) {
-    throw new Error('Invalid party key length');
+  if (raw.length !== SQUAD_KEY_BYTES) {
+    throw new Error('Invalid squad key length');
   }
   return crypto.subtle.importKey(
     'raw',
@@ -111,8 +113,8 @@ export async function importPartyKey(rawBase64Url: string): Promise<CryptoKey> {
   );
 }
 
-export function buildAad(partyCode: string, scope: string, recordId = ''): string {
-  return `gaap3:v1:${partyCode.trim().toUpperCase()}:${scope}:${recordId}`;
+export function buildAad(squadCode: string, scope: string, recordId = ''): string {
+  return `gaap3:v1:${squadCode.trim().toUpperCase()}:${scope}:${recordId}`;
 }
 
 export async function encryptBytes(
@@ -208,7 +210,7 @@ export function generatePasscodeSalt(): string {
 export async function derivePasscodeKeys(
   passcode: string,
   saltBase64Url: string,
-  partyCode: string,
+  squadCode: string,
   iterations = PBKDF2_ITERATIONS,
 ): Promise<{ authVerifier: string; wrapKey: CryptoKey }> {
   const trimmed = passcode.trim();
@@ -238,7 +240,7 @@ export async function derivePasscodeKeys(
     'deriveBits',
     'deriveKey',
   ]);
-  const normalizedCode = partyCode.trim().toUpperCase();
+  const normalizedCode = squadCode.trim().toUpperCase();
   const emptySalt = allocBytes(0);
 
   const authBits = await crypto.subtle.deriveBits(
@@ -270,14 +272,14 @@ export async function derivePasscodeKeys(
   };
 }
 
-export async function wrapPartyKey(
-  partyKeyBase64Url: string,
+export async function wrapSquadKey(
+  squadKeyBase64Url: string,
   wrapKey: CryptoKey,
-  partyCode: string,
+  squadCode: string,
 ): Promise<string> {
-  const rawPartyKey = base64UrlToBytes(partyKeyBase64Url);
-  if (rawPartyKey.length !== PARTY_KEY_BYTES) {
-    throw new Error('Invalid party key length');
+  const rawSquadKey = base64UrlToBytes(squadKeyBase64Url);
+  if (rawSquadKey.length !== SQUAD_KEY_BYTES) {
+    throw new Error('Invalid squad key length');
   }
   const iv = allocBytes(IV_BYTES);
   crypto.getRandomValues(iv);
@@ -285,22 +287,22 @@ export async function wrapPartyKey(
     {
       name: 'AES-GCM',
       iv,
-      additionalData: utf8Encode(buildAad(partyCode, 'wrap', 'party_key')),
+      additionalData: utf8Encode(buildAad(squadCode, 'wrap', 'squad_key')),
     },
     wrapKey,
-    rawPartyKey,
+    rawSquadKey,
   );
   return `${bytesToBase64Url(iv)}.${bytesToBase64Url(new Uint8Array(cipherBuffer))}`;
 }
 
-export async function unwrapPartyKey(
-  wrappedPartyKey: string,
+export async function unwrapSquadKey(
+  wrappedSquadKey: string,
   wrapKey: CryptoKey,
-  partyCode: string,
+  squadCode: string,
 ): Promise<string> {
-  const parts = wrappedPartyKey.trim().split('.');
+  const parts = wrappedSquadKey.trim().split('.');
   if (parts.length !== 2) {
-    throw new Error('Invalid wrapped party key format');
+    throw new Error('Invalid wrapped squad key format');
   }
   const [ivStr, cipherStr] = parts;
   const iv = base64UrlToBytes(ivStr);
@@ -309,14 +311,14 @@ export async function unwrapPartyKey(
     {
       name: 'AES-GCM',
       iv,
-      additionalData: utf8Encode(buildAad(partyCode, 'wrap', 'party_key')),
+      additionalData: utf8Encode(buildAad(squadCode, 'wrap', 'squad_key')),
     },
     wrapKey,
     cipher,
   );
   const raw = new Uint8Array(plainBuffer);
-  if (raw.length !== PARTY_KEY_BYTES) {
-    throw new Error('Unwrapped party key has invalid length');
+  if (raw.length !== SQUAD_KEY_BYTES) {
+    throw new Error('Unwrapped squad key has invalid length');
   }
   return bytesToBase64Url(raw);
 }
@@ -333,30 +335,30 @@ export function extractKeyFromUrlHash(input: string): string {
     if (clean.includes('=')) {
       const params = new URLSearchParams(clean);
       const k = params.get('k') ?? '';
-      return isValidPartyKeyString(k) ? k : '';
+      return isValidSquadKeyString(k) ? k : '';
     }
-    return isValidPartyKeyString(clean) ? clean : '';
+    return isValidSquadKeyString(clean) ? clean : '';
   };
 
   const fromFrag = tryExtractParam(fragment);
   if (fromFrag) return fromFrag;
 
-  if (hashIdx < 0 && isValidPartyKeyString(trimmed)) {
+  if (hashIdx < 0 && isValidSquadKeyString(trimmed)) {
     return trimmed;
   }
   return '';
 }
 
-export function extractPartyCodeAndKey(input: string): { partyCode: string; key: string } {
+export function extractSquadCodeAndKey(input: string): { squadCode: string; key: string } {
   const trimmed = input.trim();
-  if (!trimmed) return { partyCode: '', key: '' };
+  if (!trimmed) return { squadCode: '', key: '' };
 
   const key = extractKeyFromUrlHash(trimmed);
-  const match = trimmed.match(/\/p\/([A-Za-z0-9]{4,16})(?:[?#]|$)/i);
+  const match = trimmed.match(/\/s\/([A-Za-z0-9]{4,16})(?:[?#]|$)/i);
   if (match) {
-    return { partyCode: match[1].toUpperCase(), key };
+    return { squadCode: match[1].toUpperCase(), key };
   }
 
   const codeOnly = trimmed.split(/[?#]/)[0].trim().toUpperCase();
-  return { partyCode: codeOnly, key };
+  return { squadCode: codeOnly, key };
 }

@@ -1,18 +1,19 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CalendarRange, Lock, Plus, RotateCcw, Sun, Trash2, Users } from 'lucide-react';
-import { extractPartyCodeAndKey } from '@shared/e2ee';
-import type { PartyStatus, PartySummary } from '@shared/types';
-import { DeletePartyConfirmModal } from '@/components/party/DeletePartyConfirmModal';
+import { ArrowRight, CalendarRange, Lock, Plus, RotateCcw, ShieldCheck, Trash2, Users } from 'lucide-react';
+import { extractSquadCodeAndKey } from '@shared/e2ee';
+import type { SquadStatus, SquadSummary } from '@shared/types';
+import { PrivacyE2eeModal } from '@/components/common/PrivacyE2eeModal';
+import { DeleteSquadConfirmModal } from '@/components/squad/DeleteSquadConfirmModal';
 import { useI18n } from '@/i18n';
 import {
   apiClient,
-  getRecentParties,
+  getRecentSquads,
   IS_MOCK_MODE,
-  type RecentPartyItem,
+  type RecentSquadItem,
 } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
-import { savePartyKey } from '@/services/keyStore';
+import { saveSquadKey } from '@/services/keyStore';
 import { mockStore, resetMockDb } from '@/services/mockStore';
 
 interface HomePageProps {
@@ -26,12 +27,13 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
   const navigate = useNavigate();
 
   const [joinCode, setJoinCode] = useState('');
-  const [recent, setRecent] = useState<RecentPartyItem[]>(() => getRecentParties());
-  const [hosted, setHosted] = useState<PartySummary[]>([]);
+  const [recent, setRecent] = useState<RecentSquadItem[]>(() => getRecentSquads());
+  const [hosted, setHosted] = useState<SquadSummary[]>([]);
   const [loadingHosted, setLoadingHosted] = useState(false);
-  const [deletingTarget, setDeletingTarget] = useState<PartySummary | null>(null);
-  const [demoParties, setDemoParties] = useState<PartySummary[]>(() =>
-    IS_MOCK_MODE ? mockStore.getSeedPartySummaries() : [],
+  const [deletingTarget, setDeletingTarget] = useState<SquadSummary | null>(null);
+  const [showPrivacyModal, setShowPrivacyModal] = useState(false);
+  const [demoSquads, setDemoSquads] = useState<SquadSummary[]>(() =>
+    IS_MOCK_MODE ? mockStore.getSeedSquadSummaries() : [],
   );
 
   useEffect(() => {
@@ -41,14 +43,14 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
     }
     setLoadingHosted(true);
     apiClient
-      .getMyParties(hostSession)
+      .getMySquads(hostSession)
       .then((list) => setHosted(list))
       .catch(() => setHosted([]))
       .finally(() => setLoadingHosted(false));
   }, [hostSession]);
 
-  const statusBadge = (status: PartyStatus) => {
-    const map: Record<PartyStatus, { label: string; cls: string }> = {
+  const statusBadge = (status: SquadStatus) => {
+    const map: Record<SquadStatus, { label: string; cls: string }> = {
       planning: {
         label: t('statusPlanning'),
         cls: 'bg-[#FEF6E0] text-[#8A5A10] border border-[#F6DF9F]',
@@ -76,20 +78,20 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const { partyCode, key } = extractPartyCodeAndKey(joinCode);
-    if (!partyCode) return;
+    const { squadCode, key } = extractSquadCodeAndKey(joinCode);
+    if (!squadCode) return;
     if (key) {
-      savePartyKey(partyCode, key);
+      saveSquadKey(squadCode, key);
     }
-    navigate(`/p/${partyCode}`);
+    navigate(`/s/${squadCode}`);
   };
 
   const handleResetDemo = () => {
     resetMockDb();
-    setDemoParties(mockStore.getSeedPartySummaries());
-    setRecent(getRecentParties());
+    setDemoSquads(mockStore.getSeedSquadSummaries());
+    setRecent(getRecentSquads());
     if (hostSession) {
-      setHosted(mockStore.getMyParties(hostSession));
+      setHosted(mockStore.getMySquads(hostSession));
     }
     onNotify(t('resetDemoData'));
   };
@@ -104,11 +106,6 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
         />
 
         <div className="relative z-10 space-y-4">
-          <div className="inline-flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1 text-xs font-bold text-[#5C6B7F] backdrop-blur-xs">
-            <Sun className="h-3.5 w-3.5 text-[#C2412B]" />
-            <span>$0 Serverless · E2EE + D1</span>
-          </div>
-
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-snug max-w-xl text-[#232B38]">
             {t('tagline')}
           </h1>
@@ -119,11 +116,8 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
               className="tap-pop inline-flex items-center justify-center gap-2 rounded-2xl bg-[#C2412B] px-5 py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-[#A63521]"
             >
               <Plus className="h-4 w-4 stroke-[2.75]" />
-              <span>{t('createPartyCta')}</span>
+              <span>{t('createSquadCta')}</span>
             </Link>
-          </div>
-          <div className="text-xs text-[#5C6B7F] font-semibold px-1">
-            {t('createPartySub')}
           </div>
         </div>
       </section>
@@ -151,11 +145,11 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
         </form>
       </section>
 
-      {/* Hosted Parties */}
+      {/* Hosted Squads */}
       {hostSession && (
         <section className="space-y-3 pt-1">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6B7F] px-1">
-            {t('myHostedParties')}
+            {t('myHostedSquads')}
           </h2>
           {loadingHosted ? (
             <div className="summer-card rounded-2xl p-5 text-sm font-semibold text-[#5C6B7F]">
@@ -163,31 +157,31 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
             </div>
           ) : hosted.length === 0 ? (
             <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white/70 p-5 text-sm text-[#5C6B7F]">
-              {t('noRecentParties')}
+              {t('noRecentSquads')}
             </div>
           ) : (
             <div className="grid gap-3">
               {hosted.map((p) => (
                 <div
-                  key={p.partyCode}
+                  key={p.squadCode}
                   className="summer-card flex items-center gap-2 rounded-2xl p-2 pl-4 hover:ring-[#C2412B]/30"
                 >
                   <Link
-                    to={`/p/${p.partyCode}`}
+                    to={`/s/${p.squadCode}`}
                     className="tap-pop flex flex-1 items-center justify-between min-w-0 py-2 pr-2"
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
                         <span className="font-extrabold text-[#232B38] truncate">
                           {p.isLockedKey
-                            ? t('encryptedPartyLockedTitle', { code: p.partyCode })
+                            ? t('encryptedSquadLockedTitle', { code: p.squadCode })
                             : p.title}
                         </span>
                         {statusBadge(p.status)}
                         {p.hasPasscode && <Lock className="h-3.5 w-3.5 text-[#5C6B7F]" />}
                       </div>
                       <div className="flex items-center gap-3 text-xs text-[#5C6B7F] font-semibold">
-                        <span className="font-bold text-[#A83825]">{p.partyCode}</span>
+                        <span className="font-bold text-[#A83825]">{p.squadCode}</span>
                         {p.baseCurrency && <span>{p.baseCurrency}</span>}
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Users className="h-3.5 w-3.5" />
@@ -201,8 +195,8 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
                     type="button"
                     onClick={() => setDeletingTarget(p)}
                     className="tap-pop rounded-xl p-2.5 text-[#8A99AD] hover:bg-[#FFF2EE] hover:text-[#C2412B] shrink-0"
-                    title={t('deletePartyBtn')}
-                    aria-label={`${t('deletePartyBtn')}: ${p.title}`}
+                    title={t('deleteSquadBtn')}
+                    aria-label={`${t('deleteSquadBtn')}: ${p.title}`}
                   >
                     <Trash2 className="h-4 w-4" />
                   </button>
@@ -213,11 +207,11 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
         </section>
       )}
 
-      {/* Demo / Recent Parties */}
+      {/* Demo / Recent Squads */}
       <section className="space-y-3 pt-1">
         <div className="flex items-center justify-between px-1">
           <h2 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6B7F]">
-            {t('recentParties')}
+            {t('recentSquads')}
           </h2>
           {IS_MOCK_MODE && (
             <button
@@ -233,10 +227,10 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
 
         <div className="grid gap-3">
           {IS_MOCK_MODE &&
-            demoParties.map((p) => (
+            demoSquads.map((p) => (
               <Link
-                key={p.partyCode}
-                to={`/p/${p.partyCode}`}
+                key={p.squadCode}
+                to={`/s/${p.squadCode}`}
                 className="summer-card tap-pop flex items-center justify-between rounded-2xl p-4 hover:ring-[#C2412B]/30"
               >
                 <div className="space-y-1 min-w-0">
@@ -248,7 +242,7 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
                     {statusBadge(p.status)}
                   </div>
                   <div className="flex items-center gap-3 text-xs text-[#5C6B7F] font-semibold pl-9">
-                    <span className="font-bold text-[#A83825]">{p.partyCode}</span>
+                    <span className="font-bold text-[#A83825]">{p.squadCode}</span>
                     <span>{p.baseCurrency}</span>
                     <span className="tabular-nums">{t('membersCount', { n: p.memberCount })}</span>
                   </div>
@@ -259,21 +253,21 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
 
           {!IS_MOCK_MODE && recent.length === 0 && (
             <div className="rounded-2xl border border-dashed border-[#CBD5E1] bg-white/70 p-5 text-sm text-[#5C6B7F]">
-              {t('noRecentParties')}
+              {t('noRecentSquads')}
             </div>
           )}
 
           {recent
-            .filter((r) => !IS_MOCK_MODE || !demoParties.some((d) => d.partyCode === r.partyCode))
+            .filter((r) => !IS_MOCK_MODE || !demoSquads.some((d) => d.squadCode === r.squadCode))
             .map((r) => (
               <Link
-                key={r.partyCode}
-                to={`/p/${r.partyCode}`}
+                key={r.squadCode}
+                to={`/s/${r.squadCode}`}
                 className="summer-card tap-pop flex items-center justify-between rounded-2xl p-4 hover:ring-[#C2412B]/30"
               >
                 <div>
                   <div className="font-extrabold text-[#232B38]">{r.title}</div>
-                  <div className="text-xs text-[#A83825] font-bold">{r.partyCode}</div>
+                  <div className="text-xs text-[#A83825] font-bold">{r.squadCode}</div>
                 </div>
                 <ArrowRight className="h-4 w-4 text-[#8A99AD] shrink-0" />
               </Link>
@@ -282,23 +276,38 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
       </section>
 
       {deletingTarget && (
-        <DeletePartyConfirmModal
-          partyCode={deletingTarget.partyCode}
+        <DeleteSquadConfirmModal
+          squadCode={deletingTarget.squadCode}
           title={deletingTarget.title}
           onConfirm={async () => {
             const host = await onEnsureHostSignIn();
-            const deletedCode = deletingTarget.partyCode;
-            await apiClient.deleteParty(deletedCode, host);
-            setHosted((prev) => prev.filter((item) => item.partyCode !== deletedCode));
-            setRecent(getRecentParties());
+            const deletedCode = deletingTarget.squadCode;
+            await apiClient.deleteSquad(deletedCode, host);
+            setHosted((prev) => prev.filter((item) => item.squadCode !== deletedCode));
+            setRecent(getRecentSquads());
             if (IS_MOCK_MODE) {
-              setDemoParties(mockStore.getSeedPartySummaries());
+              setDemoSquads(mockStore.getSeedSquadSummaries());
             }
             setDeletingTarget(null);
-            onNotify(t('partyDeleted'));
+            onNotify(t('squadDeleted'));
           }}
           onClose={() => setDeletingTarget(null)}
         />
+      )}
+
+      <footer className="pt-2 text-center">
+        <button
+          type="button"
+          onClick={() => setShowPrivacyModal(true)}
+          className="tap-pop inline-flex items-center gap-1.5 text-xs font-bold text-[#5C6B7F] hover:text-[#232B38] underline underline-offset-4 decoration-[#CBD5E1] hover:decoration-[#5C6B7F]"
+        >
+          <ShieldCheck className="h-3.5 w-3.5 text-[#27796A] shrink-0" />
+          <span>{t('privacyFooterLink')}</span>
+        </button>
+      </footer>
+
+      {showPrivacyModal && (
+        <PrivacyE2eeModal onClose={() => setShowPrivacyModal(false)} />
       )}
     </main>
   );

@@ -1,9 +1,10 @@
 import { SUPPORTED_CURRENCIES } from '../../../shared/currencies';
-import type { PartyStatus, SettlementMode } from '../../../shared/types';
+import type { BringItemStatus, SquadStatus, SettlementMode } from '../../../shared/types';
 
 export const SUPPORTED_CURRENCY_SET = new Set<string>(SUPPORTED_CURRENCIES);
-export const VALID_PARTY_STATUSES = new Set<PartyStatus>(['planning', 'active', 'settling', 'settled']);
+export const VALID_SQUAD_STATUSES = new Set<SquadStatus>(['planning', 'active', 'settling', 'settled']);
 export const VALID_SETTLEMENT_MODES = new Set<SettlementMode>(['simplified', 'pairwise']);
+export const VALID_BRING_STATUSES = new Set<BringItemStatus>(['unclaimed', 'claimed', 'packed']);
 export const VALID_RECEIPT_MIME_TYPES = new Set(['image/webp', 'image/jpeg']);
 
 export const MAX_TITLE_LEN = 120;
@@ -20,16 +21,16 @@ export const MAX_RECEIPT_CHUNKS = 4;
 export const MAX_RECEIPT_BYTES = 250_000;
 export const MAX_ENCRYPTED_RECEIPT_B64_CHARS = 360_000;
 
-const PARTY_CODE_RE = /^[A-Z0-9]{4,16}$/;
-const RECORD_ID_RE = /^(mem|exp|rcp|stl)_[A-Za-z0-9_-]{8,48}$/;
+const SQUAD_CODE_RE = /^[A-Z0-9]{4,16}$/;
+const RECORD_ID_RE = /^(mem|exp|rcp|stl|brg|pol)_[A-Za-z0-9_-]{8,48}$/;
 
-export function isValidPartyCode(code: unknown): code is string {
-  return typeof code === 'string' && PARTY_CODE_RE.test(code.trim().toUpperCase());
+export function isValidSquadCode(code: unknown): code is string {
+  return typeof code === 'string' && SQUAD_CODE_RE.test(code.trim().toUpperCase());
 }
 
 export function isValidRecordId(
   id: unknown,
-  prefix: 'mem' | 'exp' | 'rcp' | 'stl',
+  prefix: 'mem' | 'exp' | 'rcp' | 'stl' | 'brg' | 'pol',
 ): id is string {
   return typeof id === 'string' && RECORD_ID_RE.test(id) && id.startsWith(`${prefix}_`);
 }

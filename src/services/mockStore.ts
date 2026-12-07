@@ -2,13 +2,16 @@ import { computePairwiseTransfers, computeSimplifiedTransfers } from '@shared/se
 import type {
   AuthMode,
   AvailabilityRecord,
+  BringItem,
+  BringItemStatus,
   DateMode,
   Expense,
   FxRateResponse,
   Member,
-  PartyState,
-  PartyStatus,
-  PartySummary,
+  SquadState,
+  SquadStatus,
+  SquadSummary,
+  PoolDeposit,
   PublicConfig,
   ReceiptChunkPayload,
   SettlementMode,
@@ -20,10 +23,10 @@ import type { HostAuthSession } from './googleDrive';
 const MOCK_DB_KEY = 'gaap3_mock_db_v2';
 
 interface MockDb {
-  parties: Record<string, PartyState>;
+  squads: Record<string, SquadState>;
   passcodes: Record<string, string>;
   receipts: Record<string, { mimeType: string; dataUrl: string }>;
-  authKeys: Record<string, Record<string, string>>; // partyCode -> memberId -> authKey
+  authKeys: Record<string, Record<string, string>>; // squadCode -> memberId -> authKey
 }
 
 const AVATARS = ['#C2412B', '#27796A', '#2F7AA3', '#D4943A', '#7E6BA8', '#C95D78'];
@@ -52,11 +55,11 @@ function buildSeedDb(): MockDb {
   const now = new Date().toISOString();
 
   // Seed 1: Continuous date-range trip with multi-currency expenses
-  const tokyo: PartyState = {
+  const tokyo: SquadState = {
     hasPasscode: false,
     hostName: 'Alex',
     config: {
-      partyCode: 'TOKYO26',
+      squadCode: 'TOKYO26',
       title: 'Tokyo Year-End Trip',
       description: 'Shinjuku izakaya, Shibuya shopping & Mt. Fuji day trip!',
       hostSub: 'demo_host_sub',
@@ -120,14 +123,39 @@ function buildSeedDb(): MockDb {
       },
     ],
     settlements: [],
+    bringItems: [
+      {
+        itemId: 'brg_wifi1',
+        name: 'Pocket Wi-Fi / eSIM',
+        quantity: '1',
+        note: '',
+        status: 'claimed',
+        claimedByMemberId: 'mem_bella',
+        createdByMemberId: 'mem_alex',
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        itemId: 'brg_power1',
+        name: 'Power bank & cable',
+        quantity: '2',
+        note: '',
+        status: 'unclaimed',
+        claimedByMemberId: null,
+        createdByMemberId: 'mem_alex',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    poolDeposits: [],
   };
 
-  // Seed 2: Classic A=$30, B=$9, C=$0 party for testing Simplified vs. Pairwise settlement
-  const bbq: PartyState = {
+  // Seed 2: Classic A=$30, B=$9, C=$0 squad for testing Simplified vs. Pairwise settlement
+  const bbq: SquadState = {
     hasPasscode: false,
     hostName: 'A',
     config: {
-      partyCode: 'BBQ999',
+      squadCode: 'BBQ999',
       title: 'Rooftop BBQ Night',
       description: 'Confirmed date & sample A=$30, B=$9, C=$0 split',
       hostSub: 'demo_host_sub',
@@ -185,10 +213,35 @@ function buildSeedDb(): MockDb {
       },
     ],
     settlements: [],
+    bringItems: [
+      {
+        itemId: 'brg_charcoal1',
+        name: 'Charcoal & Firestarter',
+        quantity: '2 bags',
+        note: '',
+        status: 'claimed',
+        claimedByMemberId: 'mem_a',
+        createdByMemberId: 'mem_a',
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        itemId: 'brg_cups1',
+        name: 'Cups, plates & tongs',
+        quantity: '1 set',
+        note: '',
+        status: 'unclaimed',
+        claimedByMemberId: null,
+        createdByMemberId: 'mem_a',
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    poolDeposits: [],
   };
 
   return {
-    parties: {
+    squads: {
       TOKYO26: tokyo,
       BBQ999: bbq,
     },
@@ -245,23 +298,25 @@ export function createDemoHostSession(): HostAuthSession {
   };
 }
 
-function sanitizeMockPartyState(
-  party: PartyState,
+function sanitizeMockSquadState(
+  squad: SquadState,
   callerAuthKey?: string | null,
   currentMemberId?: string | null,
-): PartyState {
+): SquadState {
   const isHost = Boolean(
     callerAuthKey &&
-      party.config.hostSub &&
-      callerAuthKey === `google:${party.config.hostSub}`,
+      squad.config.hostSub &&
+      callerAuthKey === `google:${squad.config.hostSub}`,
   );
   return {
-    ...party,
+    ...squad,
     isHost,
     ...(currentMemberId !== undefined ? { currentMemberId } : {}),
+    bringItems: squad.bringItems ?? [],
+    poolDeposits: squad.poolDeposits ?? [],
     config: {
-      ...party.config,
-      hostSub: isHost ? party.config.hostSub : '',
+      ...squad.config,
+      hostSub: isHost ? squad.config.hostSub : '',
     },
   };
 }
@@ -289,12 +344,12 @@ export const mockStore = {
     };
   },
 
-  getMyParties(host: HostAuthSession): PartySummary[] {
+  getMySquads(host: HostAuthSession): SquadSummary[] {
     const db = loadDb();
-    return Object.values(db.parties)
+    return Object.values(db.squads)
       .filter((p) => p.config.hostSub === host.sub)
       .map((p) => ({
-        partyCode: p.config.partyCode,
+        squadCode: p.config.squadCode,
         title: p.config.title,
         hostSub: p.config.hostSub,
         hostName: p.hostName,
@@ -310,10 +365,10 @@ export const mockStore = {
       .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   },
 
-  getSeedPartySummaries(): PartySummary[] {
+  getSeedSquadSummaries(): SquadSummary[] {
     const db = loadDb();
-    return Object.values(db.parties).map((p) => ({
-      partyCode: p.config.partyCode,
+    return Object.values(db.squads).map((p) => ({
+      squadCode: p.config.squadCode,
       title: p.config.title,
       hostSub: p.config.hostSub,
       hostName: p.hostName,
@@ -328,7 +383,7 @@ export const mockStore = {
     }));
   },
 
-  createParty(
+  createSquad(
     host: HostAuthSession,
     input: {
       title: string;
@@ -342,18 +397,18 @@ export const mockStore = {
       baseCurrency: string;
       passcode?: string;
     },
-  ): { partyCode: string; state: PartyState } {
+  ): { squadCode: string; state: SquadState } {
     const db = loadDb();
-    const partyCode = Math.random().toString(36).slice(2, 8).toUpperCase();
+    const squadCode = Math.random().toString(36).slice(2, 8).toUpperCase();
     const now = new Date().toISOString();
     const hostMemberId = uid('mem');
-    const status: PartyStatus = input.dateMode === 'confirmed' ? 'active' : 'planning';
+    const status: SquadStatus = input.dateMode === 'confirmed' ? 'active' : 'planning';
 
-    const state: PartyState = {
+    const state: SquadState = {
       hasPasscode: Boolean(input.passcode?.trim()),
       hostName: host.name,
       config: {
-        partyCode,
+        squadCode,
         title: input.title.trim(),
         description: (input.description ?? '').trim(),
         hostSub: host.sub,
@@ -387,108 +442,110 @@ export const mockStore = {
       availability: [],
       expenses: [],
       settlements: [],
+      bringItems: [],
+      poolDeposits: [],
     };
 
-    db.parties[partyCode] = state;
-    db.authKeys[partyCode] = { [hostMemberId]: `google:${host.sub}` };
+    db.squads[squadCode] = state;
+    db.authKeys[squadCode] = { [hostMemberId]: `google:${host.sub}` };
     if (input.passcode?.trim()) {
-      db.passcodes[partyCode] = input.passcode.trim();
+      db.passcodes[squadCode] = input.passcode.trim();
     }
     saveDb(db);
     return {
-      partyCode,
-      state: sanitizeMockPartyState(state, `google:${host.sub}`, hostMemberId),
+      squadCode,
+      state: sanitizeMockSquadState(state, `google:${host.sub}`, hostMemberId),
     };
   },
 
-  getParty(code: string, passcode?: string, callerAuthKey?: string): PartyState {
+  getSquad(code: string, passcode?: string, callerAuthKey?: string): SquadState {
     const db = loadDb();
     const key = code.toUpperCase();
-    const party = db.parties[key];
-    if (!party) {
-      throw Object.assign(new Error('Party not found'), { status: 404 });
+    const squad = db.squads[key];
+    if (!squad) {
+      throw Object.assign(new Error('Squad not found'), { status: 404 });
     }
-    if (party.hasPasscode && db.passcodes[key] && db.passcodes[key] !== (passcode ?? '').trim()) {
+    if (squad.hasPasscode && db.passcodes[key] && db.passcodes[key] !== (passcode ?? '').trim()) {
       throw Object.assign(new Error('Passcode required'), {
         status: 401,
         challenge: {
           requiresPasscode: true,
-          title: party.config.title,
-          hostName: party.hostName,
-          partyCode: party.config.partyCode,
+          title: squad.config.title,
+          hostName: squad.hostName,
+          squadCode: squad.config.squadCode,
         },
       });
     }
-    const partyAuthMap = db.authKeys?.[key] ?? {};
+    const squadAuthMap = db.authKeys?.[key] ?? {};
     let currentMemberId: string | null = null;
     if (callerAuthKey) {
-      const matched = party.members.find(
-        (m) => m.isActive && partyAuthMap[m.memberId] === callerAuthKey,
+      const matched = squad.members.find(
+        (m) => m.isActive && squadAuthMap[m.memberId] === callerAuthKey,
       );
       if (matched) currentMemberId = matched.memberId;
     }
-    return sanitizeMockPartyState(party, callerAuthKey, currentMemberId);
+    return sanitizeMockSquadState(squad, callerAuthKey, currentMemberId);
   },
 
-  patchParty(
+  patchSquad(
     code: string,
     patch: {
       title?: string;
       description?: string;
-      status?: PartyStatus;
+      status?: SquadStatus;
       confirmedStartDate?: string;
       confirmedEndDate?: string;
       settlementMode?: SettlementMode;
       passcode?: string | null;
     },
-  ): PartyState {
+  ): SquadState {
     const db = loadDb();
     const key = code.toUpperCase();
-    const party = db.parties[key];
-    if (!party) throw new Error('Party not found');
+    const squad = db.squads[key];
+    if (!squad) throw new Error('Squad not found');
 
     const now = new Date().toISOString();
-    party.config = {
-      ...party.config,
-      title: patch.title !== undefined ? patch.title.trim() || party.config.title : party.config.title,
-      description: patch.description !== undefined ? patch.description.trim() : party.config.description,
-      status: patch.status ?? party.config.status,
-      confirmedStartDate: patch.confirmedStartDate ?? party.config.confirmedStartDate,
-      confirmedEndDate: patch.confirmedEndDate ?? party.config.confirmedEndDate,
-      settlementMode: patch.settlementMode ?? party.config.settlementMode,
+    squad.config = {
+      ...squad.config,
+      title: patch.title !== undefined ? patch.title.trim() || squad.config.title : squad.config.title,
+      description: patch.description !== undefined ? patch.description.trim() : squad.config.description,
+      status: patch.status ?? squad.config.status,
+      confirmedStartDate: patch.confirmedStartDate ?? squad.config.confirmedStartDate,
+      confirmedEndDate: patch.confirmedEndDate ?? squad.config.confirmedEndDate,
+      settlementMode: patch.settlementMode ?? squad.config.settlementMode,
       updatedAt: now,
     };
 
     if (patch.passcode === null || patch.passcode === '') {
       delete db.passcodes[key];
-      party.hasPasscode = false;
+      squad.hasPasscode = false;
     } else if (typeof patch.passcode === 'string' && patch.passcode.trim()) {
       db.passcodes[key] = patch.passcode.trim();
-      party.hasPasscode = true;
+      squad.hasPasscode = true;
     }
 
     saveDb(db);
-    return sanitizeMockPartyState(party, `google:${party.config.hostSub}`);
+    return sanitizeMockSquadState(squad, `google:${squad.config.hostSub}`);
   },
 
-  deleteParty(code: string, host: HostAuthSession): void {
+  deleteSquad(code: string, host: HostAuthSession): void {
     const db = loadDb();
     const key = code.toUpperCase();
-    const party = db.parties[key];
-    if (!party) {
-      throw Object.assign(new Error('Party not found'), { status: 404 });
+    const squad = db.squads[key];
+    if (!squad) {
+      throw Object.assign(new Error('Squad not found'), { status: 404 });
     }
-    if (party.config.hostSub !== host.sub) {
-      throw Object.assign(new Error('Only the party Host can delete this party'), { status: 403 });
+    if (squad.config.hostSub !== host.sub) {
+      throw Object.assign(new Error('Only the squad Host can delete this squad'), { status: 403 });
     }
 
-    for (const exp of party.expenses) {
+    for (const exp of squad.expenses) {
       if (exp.receiptId) {
         delete db.receipts[exp.receiptId];
       }
     }
 
-    delete db.parties[key];
+    delete db.squads[key];
     delete db.passcodes[key];
     if (db.authKeys) {
       delete db.authKeys[key];
@@ -499,19 +556,19 @@ export const mockStore = {
   addMember(code: string, displayName: string, authMode: AuthMode, authKey: string): Member {
     const db = loadDb();
     const key = code.toUpperCase();
-    const party = db.parties[key];
-    if (!party) throw new Error('Party not found');
+    const squad = db.squads[key];
+    if (!squad) throw new Error('Squad not found');
     db.authKeys = db.authKeys ?? {};
     db.authKeys[key] = db.authKeys[key] ?? {};
 
-    const existing = party.members.find(
+    const existing = squad.members.find(
       (m) => m.isActive && db.authKeys[key][m.memberId] === authKey,
     );
     if (existing) return existing;
 
     const baseName = displayName.trim();
     const taken = new Set(
-      party.members.filter((m) => m.isActive).map((m) => m.displayName.trim().toLowerCase()),
+      squad.members.filter((m) => m.isActive).map((m) => m.displayName.trim().toLowerCase()),
     );
     let finalName = baseName;
     if (taken.has(finalName.toLowerCase())) {
@@ -525,23 +582,23 @@ export const mockStore = {
       memberId: uid('mem'),
       displayName: finalName,
       isHost: false,
-      avatarColor: AVATARS[party.members.length % AVATARS.length],
+      avatarColor: AVATARS[squad.members.length % AVATARS.length],
       joinedAt: now,
       isActive: true,
       authMode,
     };
-    party.members.push(member);
+    squad.members.push(member);
     db.authKeys[key][member.memberId] = authKey;
-    party.config.updatedAt = now;
+    squad.config.updatedAt = now;
     saveDb(db);
     return member;
   },
 
   removeMember(code: string, memberId: string): void {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
-    party.members = party.members.map((m) =>
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    squad.members = squad.members.map((m) =>
       m.memberId === memberId ? { ...m, isActive: false } : m,
     );
     saveDb(db);
@@ -555,10 +612,10 @@ export const mockStore = {
   ): AvailabilityRecord {
     const db = loadDb();
     const key = code.toUpperCase();
-    const party = db.parties[key];
-    if (!party) throw new Error('Party not found');
+    const squad = db.squads[key];
+    if (!squad) throw new Error('Squad not found');
     const ownerKey = db.authKeys?.[key]?.[memberId];
-    if (ownerKey && callerAuthKey && ownerKey !== callerAuthKey && callerAuthKey !== `google:${party.config.hostSub}`) {
+    if (ownerKey && callerAuthKey && ownerKey !== callerAuthKey && callerAuthKey !== `google:${squad.config.hostSub}`) {
       throw new Error('You can only edit your own availability');
     }
     const cleanDates = Array.from(new Set(dates)).sort();
@@ -568,9 +625,9 @@ export const mockStore = {
       dates: cleanDates,
       updatedAt: now,
     };
-    const idx = party.availability.findIndex((a) => a.memberId === memberId);
-    if (idx >= 0) party.availability[idx] = rec;
-    else party.availability.push(rec);
+    const idx = squad.availability.findIndex((a) => a.memberId === memberId);
+    if (idx >= 0) squad.availability[idx] = rec;
+    else squad.availability.push(rec);
     saveDb(db);
     return rec;
   },
@@ -591,9 +648,9 @@ export const mockStore = {
     },
   ): Expense {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
-    if (party.config.status === 'settling' || party.config.status === 'settled') {
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    if (squad.config.status === 'settling' || squad.config.status === 'settled') {
       throw new Error('Expenses are locked during settlement');
     }
     const now = new Date().toISOString();
@@ -622,31 +679,31 @@ export const mockStore = {
       updatedAt: now,
       isDeleted: false,
     };
-    party.expenses.push(exp);
+    squad.expenses.push(exp);
     saveDb(db);
     return exp;
   },
 
   updateExpense(code: string, expenseId: string, patch: Partial<Expense>): Expense {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
-    const idx = party.expenses.findIndex((e) => e.expenseId === expenseId);
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    const idx = squad.expenses.findIndex((e) => e.expenseId === expenseId);
     if (idx < 0) throw new Error('Expense not found');
-    party.expenses[idx] = {
-      ...party.expenses[idx],
+    squad.expenses[idx] = {
+      ...squad.expenses[idx],
       ...patch,
       updatedAt: new Date().toISOString(),
     };
     saveDb(db);
-    return party.expenses[idx];
+    return squad.expenses[idx];
   },
 
   deleteExpense(code: string, expenseId: string): void {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
-    party.expenses = party.expenses.map((e) =>
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    squad.expenses = squad.expenses.map((e) =>
       e.expenseId === expenseId ? { ...e, isDeleted: true, updatedAt: new Date().toISOString() } : e,
     );
     saveDb(db);
@@ -657,15 +714,15 @@ export const mockStore = {
     return db.receipts[receiptId]?.dataUrl ?? '';
   },
 
-  finalizeSettlements(code: string, mode: SettlementMode): PartyState {
+  finalizeSettlements(code: string, mode: SettlementMode): SquadState {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
     const transfers =
       mode === 'pairwise'
-        ? computePairwiseTransfers(party.members, party.expenses)
-        : computeSimplifiedTransfers(party.members, party.expenses);
-    party.settlements = transfers.map((t) => ({
+        ? computePairwiseTransfers(squad.members, squad.expenses, squad.poolDeposits ?? [])
+        : computeSimplifiedTransfers(squad.members, squad.expenses, squad.poolDeposits ?? []);
+    squad.settlements = transfers.map((t) => ({
       settlementId: uid('stl'),
       fromMemberId: t.fromMemberId,
       toMemberId: t.toMemberId,
@@ -676,11 +733,11 @@ export const mockStore = {
       markedAt: '',
       note: '',
     }));
-    party.config.settlementMode = mode;
-    party.config.status = party.settlements.length === 0 ? 'settled' : 'settling';
-    party.config.updatedAt = new Date().toISOString();
+    squad.config.settlementMode = mode;
+    squad.config.status = squad.settlements.length === 0 ? 'settled' : 'settling';
+    squad.config.updatedAt = new Date().toISOString();
     saveDb(db);
-    return sanitizeMockPartyState(party, `google:${party.config.hostSub}`);
+    return sanitizeMockSquadState(squad, `google:${squad.config.hostSub}`);
   },
 
   updateSettlementStatus(
@@ -689,19 +746,145 @@ export const mockStore = {
     status: SettlementStatus,
     markedByMemberId: string,
     callerAuthKey?: string,
-  ): PartyState {
+  ): SquadState {
     const db = loadDb();
-    const party = db.parties[code.toUpperCase()];
-    if (!party) throw new Error('Party not found');
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
     const now = new Date().toISOString();
-    party.settlements = party.settlements.map((s) =>
+    squad.settlements = squad.settlements.map((s) =>
       s.settlementId === settlementId ? { ...s, status, markedByMemberId, markedAt: now } : s,
     );
     const allConfirmed =
-      party.settlements.length > 0 && party.settlements.every((s) => s.status === 'confirmed');
-    party.config.status = allConfirmed ? 'settled' : 'settling';
-    party.config.updatedAt = now;
+      squad.settlements.length > 0 && squad.settlements.every((s) => s.status === 'confirmed');
+    squad.config.status = allConfirmed ? 'settled' : 'settling';
+    squad.config.updatedAt = now;
     saveDb(db);
-    return sanitizeMockPartyState(party, callerAuthKey);
+    return sanitizeMockSquadState(squad, callerAuthKey);
+  },
+
+  createBringItem(
+    code: string,
+    body: {
+      name: string;
+      quantity?: string;
+      note?: string;
+      status?: BringItemStatus;
+      claimedByMemberId?: string | null;
+      createdByMemberId: string;
+    },
+  ): BringItem {
+    const db = loadDb();
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    const now = new Date().toISOString();
+    const status: BringItemStatus = body.status ?? (body.claimedByMemberId ? 'claimed' : 'unclaimed');
+    const item: BringItem = {
+      itemId: uid('brg'),
+      name: body.name.trim(),
+      quantity: (body.quantity ?? '').trim(),
+      note: (body.note ?? '').trim(),
+      status,
+      claimedByMemberId: body.claimedByMemberId ?? null,
+      createdByMemberId: body.createdByMemberId,
+      createdAt: now,
+      updatedAt: now,
+    };
+    squad.bringItems = [...(squad.bringItems ?? []), item];
+    squad.config.updatedAt = now;
+    saveDb(db);
+    return item;
+  },
+
+  updateBringItem(
+    code: string,
+    itemId: string,
+    patch: {
+      name?: string;
+      quantity?: string;
+      note?: string;
+      status?: BringItemStatus;
+      claimedByMemberId?: string | null;
+    },
+  ): BringItem {
+    const db = loadDb();
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    const items = squad.bringItems ?? [];
+    const idx = items.findIndex((b) => b.itemId === itemId);
+    if (idx < 0) throw new Error('Bring item not found');
+    const existing = items[idx];
+    const nextStatus = patch.status ?? existing.status;
+    const nextClaimedBy =
+      patch.claimedByMemberId !== undefined
+        ? patch.claimedByMemberId
+        : nextStatus === 'unclaimed'
+          ? null
+          : existing.claimedByMemberId;
+    const updated: BringItem = {
+      ...existing,
+      ...(patch.name !== undefined ? { name: patch.name.trim() } : {}),
+      ...(patch.quantity !== undefined ? { quantity: patch.quantity.trim() } : {}),
+      ...(patch.note !== undefined ? { note: patch.note.trim() } : {}),
+      status: nextStatus,
+      claimedByMemberId: nextClaimedBy,
+      updatedAt: new Date().toISOString(),
+    };
+    items[idx] = updated;
+    squad.bringItems = items;
+    squad.config.updatedAt = updated.updatedAt;
+    saveDb(db);
+    return updated;
+  },
+
+  deleteBringItem(code: string, itemId: string): void {
+    const db = loadDb();
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    squad.bringItems = (squad.bringItems ?? []).filter((b) => b.itemId !== itemId);
+    squad.config.updatedAt = new Date().toISOString();
+    saveDb(db);
+  },
+
+  createPoolDeposit(
+    code: string,
+    body: {
+      treasurerMemberId: string;
+      perPersonBaseMinor: number;
+      contributorMemberIds: string[];
+      note?: string;
+      createdByMemberId: string;
+    },
+  ): PoolDeposit {
+    const db = loadDb();
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    const now = new Date().toISOString();
+    const deposit: PoolDeposit = {
+      depositId: uid('pol'),
+      treasurerMemberId: body.treasurerMemberId,
+      perPersonBaseMinor: body.perPersonBaseMinor,
+      contributorMemberIds: Array.from(new Set(body.contributorMemberIds.filter(Boolean))),
+      note: (body.note ?? '').trim(),
+      createdByMemberId: body.createdByMemberId,
+      createdAt: now,
+      updatedAt: now,
+      isDeleted: false,
+    };
+    squad.poolDeposits = [...(squad.poolDeposits ?? []), deposit];
+    squad.config.updatedAt = now;
+    saveDb(db);
+    return deposit;
+  },
+
+  deletePoolDeposit(code: string, depositId: string): void {
+    const db = loadDb();
+    const squad = db.squads[code.toUpperCase()];
+    if (!squad) throw new Error('Squad not found');
+    const now = new Date().toISOString();
+    squad.poolDeposits = (squad.poolDeposits ?? []).map((d) =>
+      d.depositId === depositId ? { ...d, isDeleted: true, updatedAt: now } : d,
+    );
+    squad.config.updatedAt = now;
+    saveDb(db);
   },
 };

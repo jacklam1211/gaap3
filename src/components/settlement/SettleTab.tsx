@@ -4,20 +4,21 @@ import { formatMinor } from '@shared/currencies';
 import {
   computeMemberBalances,
   computePairwiseTransfers,
+  computePoolSummary,
   computeSimplifiedTransfers,
 } from '@shared/settlement';
 import { formatWhatsAppSummary } from '@shared/summaryFormatter';
-import type { PartyState, SettlementMode, SettlementStatus } from '@shared/types';
+import type { SquadState, SettlementMode, SettlementStatus } from '@shared/types';
 import { useI18n } from '@/i18n';
 import { copyToClipboard } from '@/utils/clipboard';
-import { buildPartyInviteUrl } from '@/services/keyStore';
+import { buildSquadInviteUrl } from '@/services/keyStore';
 
 interface SettleTabProps {
-  state: PartyState;
+  state: SquadState;
   currentMemberId: string | null;
   isHost: boolean;
   onFinalizeSettlements: (mode: SettlementMode) => Promise<void>;
-  onReopenParty: () => Promise<void>;
+  onReopenSquad: () => Promise<void>;
   onUpdateSettlementStatus: (settlementId: string, status: SettlementStatus) => Promise<void>;
   onNotify: (msg: string) => void;
 }
@@ -27,7 +28,7 @@ export function SettleTab({
   currentMemberId,
   isHost,
   onFinalizeSettlements,
-  onReopenParty,
+  onReopenSquad,
   onUpdateSettlementStatus,
   onNotify,
 }: SettleTabProps) {
@@ -40,17 +41,25 @@ export function SettleTab({
     () => state.expenses.filter((e) => !e.isDeleted),
     [state.expenses],
   );
+  const activePoolDeposits = useMemo(
+    () => (state.poolDeposits ?? []).filter((d) => !d.isDeleted),
+    [state.poolDeposits],
+  );
+  const poolSummary = useMemo(
+    () => computePoolSummary(activePoolDeposits, activeExpenses, state.members),
+    [activePoolDeposits, activeExpenses, state.members],
+  );
   const balances = useMemo(
-    () => computeMemberBalances(state.members, activeExpenses),
-    [state.members, activeExpenses],
+    () => computeMemberBalances(state.members, activeExpenses, activePoolDeposits),
+    [state.members, activeExpenses, activePoolDeposits],
   );
   const simplifiedTransfers = useMemo(
-    () => computeSimplifiedTransfers(state.members, activeExpenses),
-    [state.members, activeExpenses],
+    () => computeSimplifiedTransfers(state.members, activeExpenses, activePoolDeposits),
+    [state.members, activeExpenses, activePoolDeposits],
   );
   const pairwiseTransfers = useMemo(
-    () => computePairwiseTransfers(state.members, activeExpenses),
-    [state.members, activeExpenses],
+    () => computePairwiseTransfers(state.members, activeExpenses, activePoolDeposits),
+    [state.members, activeExpenses, activePoolDeposits],
   );
 
   const memberName = (id: string) =>
@@ -62,7 +71,7 @@ export function SettleTab({
   const displayTransfers = viewMode === 'simplified' ? simplifiedTransfers : pairwiseTransfers;
 
   const handleCopySummary = async () => {
-    const url = buildPartyInviteUrl(state.config.partyCode);
+    const url = buildSquadInviteUrl(state.config.squadCode);
     const text = formatWhatsAppSummary(state, viewMode, locale, url);
     const ok = await copyToClipboard(text);
     if (ok) onNotify(t('copied'));
@@ -81,7 +90,7 @@ export function SettleTab({
   const handleReopen = async () => {
     setBusy(true);
     try {
-      await onReopenParty();
+      await onReopenSquad();
     } finally {
       setBusy(false);
     }
@@ -125,6 +134,14 @@ export function SettleTab({
         <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6B7F]">
           {t('memberBalancesTitle')}
         </h3>
+        {(poolSummary.totalCollectedMinor > 0 || poolSummary.totalSpentMinor > 0) &&
+          poolSummary.primaryTreasurerMemberId && (
+            <p className="rounded-xl bg-[#EAF7F4] border border-[#BCE5DC] px-3 py-2 text-xs font-semibold text-[#1E5E52]">
+              {t('poolSettledNote', {
+                name: memberName(poolSummary.primaryTreasurerMemberId),
+              })}
+            </p>
+          )}
         <div className="divide-y divide-[#E2E8F0]">
           {balances.map((b) => (
             <div key={b.memberId} className="flex items-center justify-between py-2.5 text-sm">
@@ -133,6 +150,13 @@ export function SettleTab({
                 <div className="text-[11px] text-[#5C6B7F] font-semibold tabular-nums">
                   {t('paidCol')}: {formatMinor(b.totalPaidMinor, state.config.baseCurrency)} ·{' '}
                   {t('shareCol')}: {formatMinor(b.totalShareMinor, state.config.baseCurrency)}
+                  {b.poolHeldMinor ? (
+                    <>
+                      {' '}
+                      · {t('poolHeldCol')}:{' '}
+                      {formatMinor(b.poolHeldMinor, state.config.baseCurrency)}
+                    </>
+                  ) : null}
                 </div>
               </div>
               <div className="text-right tabular-nums">
@@ -307,7 +331,7 @@ export function SettleTab({
             className="tap-pop w-full inline-flex items-center justify-center gap-2 rounded-2xl bg-[#C2412B] py-3.5 text-sm font-extrabold text-white shadow-sm hover:bg-[#A63521] disabled:opacity-50"
           >
             <Lock className="h-4 w-4" />
-            <span>{t('endPartyLockBtn')}</span>
+            <span>{t('endSquadLockBtn')}</span>
           </button>
         )}
 
@@ -319,7 +343,7 @@ export function SettleTab({
             className="tap-pop w-full inline-flex items-center justify-center gap-2 rounded-2xl border border-[#E2E8F0] bg-white py-3 text-xs font-extrabold text-[#5C6B7F] hover:bg-[#F3F6FA]"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span>{t('reopenPartyBtn')}</span>
+            <span>{t('reopenSquadBtn')}</span>
           </button>
         )}
       </div>

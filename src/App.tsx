@@ -3,9 +3,10 @@ import { BrowserRouter, Route, Routes } from 'react-router-dom';
 import { GoogleSignInModal } from '@/components/auth/GoogleSignInModal';
 import { AppHeader } from '@/components/layout/AppHeader';
 import { I18nProvider } from '@/i18n';
-import { CreatePartyPage } from '@/pages/CreatePartyPage';
+import { CreateSquadPage } from '@/pages/CreateSquadPage';
 import { HomePage } from '@/pages/HomePage';
-import { PartyPage } from '@/pages/PartyPage';
+import { SquadPage } from '@/pages/SquadPage';
+import { SecurityArchitecturePage } from '@/pages/SecurityArchitecturePage';
 import {
   apiClient,
   getSavedHostSession,
@@ -97,7 +98,7 @@ function AppShell() {
         <Route
           path="/create"
           element={
-            <CreatePartyPage
+            <CreateSquadPage
               hostSession={hostSession}
               onEnsureHostSignIn={ensureHostSignIn}
               onNotify={notify}
@@ -105,15 +106,16 @@ function AppShell() {
           }
         />
         <Route
-          path="/p/:code"
+          path="/s/:code"
           element={
-            <PartyPage
+            <SquadPage
               hostSession={hostSession}
               onEnsureHostSignIn={ensureHostSignIn}
               onNotify={notify}
             />
           }
         />
+        <Route path="/security" element={<SecurityArchitecturePage />} />
       </Routes>
 
       {googleModalClientId && (

@@ -10,21 +10,21 @@
 
 **gaap3** helps a group of friends coordinate a gathering from start to finish in three connected stages:
 1. **Find a Suitable Date** — Host defines a candidate date window (or skips directly if dates are already confirmed); Joiners mark their available dates and the app auto-highlights the best single dates or continuous date ranges.
-2. **Start the Party (Log Expenses)** — Members log shared expenses in any currency, select who splits each item, and optionally attach compressed receipt photos.
-3. **End the Party (Settle Up)** — The app calculates exact balances, defaults to **simplified debt (minimum transfers)** with a toggle for **direct pairwise breakdown**, tracks Paid/Confirmed status, and generates a one-tap summary for WhatsApp/Telegram.
+2. **Start the Squad (Log Expenses)** — Members log shared expenses in any currency, select who splits each item, and optionally attach compressed receipt photos.
+3. **End the Squad (Settle Up)** — The app calculates exact balances, defaults to **simplified debt (minimum transfers)** with a toggle for **direct pairwise breakdown**, tracks Paid/Confirmed status, and generates a one-tap summary for WhatsApp/Telegram.
 
 ### Summary of Finalized Decisions
 
 | Area | Finalized Decision |
 | --- | --- |
-| **Authentication & Identity** | **Host** signs in with Google (OAuth `openid email profile` + `drive.file`). **Joiners** are strictly name-only (no Google login), remembered in `localStorage`, and identify via a casual **"Who are you?"** picker/name entry inside the party. Host can optionally set a **party-wide passcode**. Host-only actions (confirm date, end/reopen party, remove members, change settings) require the Host's verified Google ID Token. |
+| **Authentication & Identity** | **Host** signs in with Google (OAuth `openid email profile` + `drive.file`). **Joiners** are strictly name-only (no Google login), remembered in `localStorage`, and identify via a casual **"Who are you?"** picker/name entry inside the squad. Host can optionally set a **squad-wide passcode**. Host-only actions (confirm date, end/reopen squad, remove members, change settings) require the Host's verified Google ID Token. |
 | **Zero-Dollar Hosting & Backend** | Single repository deployed on **Cloudflare Pages + Cloudflare Pages Functions** (`/functions/api/*`). Frontend: **React + Vite + TypeScript + Tailwind CSS**. Backend uses a **Google Cloud Service Account** signed via native Web Crypto (`crypto.subtle` `RSASSA-PKCS1-v1_5` JWT — no Node `googleapis` SDK). |
-| **Database Split (Master vs. Host Drive)** | **Developer's Master Spreadsheet** stores only the minimal routing/index directory (`partyCode`, `spreadsheetId`, Host identity, status, passcode hash, metadata). **Each Party's detailed data** (config, members, availability, expenses, receipts, settlements) lives inside a dedicated Google Spreadsheet created in the **Host's own Google Drive**. |
-| **Receipt Storage** | Client-side `<canvas>` compression (WebP/JPEG, target `<= 130 KB`), encoded as Base64 and chunked across up to **4 cells** (`<= 45,000` chars/cell, safely under Google Sheets' 50,000-char limit) in a `Receipts` tab inside the Host's Party Sheet. This keeps 100% of party data in the Host's Drive while avoiding Google's 0 GB Service Account personal Drive quota error. |
+| **Database Split (Master vs. Host Drive)** | **Developer's Master Spreadsheet** stores only the minimal routing/index directory (`squadCode`, `spreadsheetId`, Host identity, status, passcode hash, metadata). **Each Squad's detailed data** (config, members, availability, expenses, receipts, settlements) lives inside a dedicated Google Spreadsheet created in the **Host's own Google Drive**. |
+| **Receipt Storage** | Client-side `<canvas>` compression (WebP/JPEG, target `<= 130 KB`), encoded as Base64 and chunked across up to **4 cells** (`<= 45,000` chars/cell, safely under Google Sheets' 50,000-char limit) in a `Receipts` tab inside the Host's Squad Sheet. This keeps 100% of squad data in the Host's Drive while avoiding Google's 0 GB Service Account personal Drive quota error. |
 | **Part 1 — Date Finding** | Whole calendar days. Supports 3 modes at creation: (1) `single` — single-date attendance heatmap; (2) `range` — continuous date-range heatmap ranking overlapping spans by headcount and consecutive day count (with optional target duration `K`); (3) `confirmed` — skip Part 1 when dates are already decided. Members can join/be added dynamically in any phase. |
-| **Part 2 — Expenses** | Item name, payer (defaults to current member; can log on behalf of someone else), original amount + **multi-currency per expense** (auto-fetched & user-editable FX rate converted and snapshotted into the party's `baseCurrency` in integer minor units), equal split across selected participants (`splitMemberIdsJson` snapshotted per expense so latecomers do not mutate past splits), and optional receipt photo. |
+| **Part 2 — Expenses** | Item name, payer (defaults to current member; can log on behalf of someone else), original amount + **multi-currency per expense** (auto-fetched & user-editable FX rate converted and snapshotted into the squad's `baseCurrency` in integer minor units), equal split across selected participants (`splitMemberIdsJson` snapshotted per expense so latecomers do not mutate past splits), and optional receipt photo. |
 | **Part 3 — Settlement & Phases** | Guided phases (`planning` -> `active` -> `settling` -> `settled`) with flexible tabs: Expenses tab is accessible early for deposits/pre-buys and Settlement live-previews anytime. Entering `settling` locks expenses (Host can reopen if needed). **Simplified debt (minimum transfers)** is the default, with a toggle to view **direct pairwise breakdown**. Interactive Paid/Confirmed checklist + one-tap Copy Summary. |
-| **UI & Localization** | Mobile-first, vibrant/playful party aesthetic, bilingual **English (`en`) + Traditional Chinese (`zh-TW`)**. |
+| **UI & Localization** | Mobile-first, vibrant/playful squad aesthetic, bilingual **English (`en`) + Traditional Chinese (`zh-TW`)**. |
 
 ---
 
@@ -40,31 +40,31 @@ flowchart TD
     CFFunc["Cloudflare Pages Functions (/functions/api/*)"]
     GoogleAuth["Google OAuth & JWKS (ID Token + drive.file)"]
     SA["Google Service Account (Web Crypto JWT)"]
-    MasterSheet["Developer Master Spreadsheet (Parties Index)"]
-    HostSheet["Host Google Drive Party Spreadsheet (6 Tabs)"]
+    MasterSheet["Developer Master Spreadsheet (Squads Index)"]
+    HostSheet["Host Google Drive Squad Spreadsheet (6 Tabs)"]
     FX["Free FX API (open.er-api.com + frankfurter.app, Edge Cached 6h)"]
 
     Host -->|"Loads SPA & Signs in"| CFPages
-    Joiner -->|"Opens /p/:code"| CFPages
+    Joiner -->|"Opens /s/:code"| CFPages
     Host -->|"1. Creates Sheet + Grants Writer to SA"| GoogleAuth
     GoogleAuth -->|"drive.file scope creates sheet"| HostSheet
     CFPages -->|"REST API calls"| CFFunc
     CFFunc -->|"Verifies Host ID Token"| GoogleAuth
     CFFunc -->|"Signs JWT via crypto.subtle"| SA
-    SA -->|"Reads/Writes Party Index"| MasterSheet
+    SA -->|"Reads/Writes Squad Index"| MasterSheet
     SA -->|"batchGet / Update / Append"| HostSheet
     CFFunc -->|"Fetches & caches FX rates"| FX
 ```
 
 ### 2.2 Why `drive.file` Scope?
 
-When creating a party, the Host's browser requests `openid email profile` plus the **`https://www.googleapis.com/auth/drive.file`** scope via Google Identity Services (GIS):
+When creating a squad, the Host's browser requests `openid email profile` plus the **`https://www.googleapis.com/auth/drive.file`** scope via Google Identity Services (GIS):
 - `drive.file` is a **non-sensitive** per-file scope: the app can only access files it explicitly created on the user's behalf, and **cannot** read, list, or modify any other files in the Host's Google Drive.
-- This avoids Google's strict restricted-scope OAuth verification audit while still letting the Host truly own their Party Spreadsheet in their own Drive.
+- This avoids Google's strict restricted-scope OAuth verification audit while still letting the Host truly own their Squad Spreadsheet in their own Drive.
 
 ### 2.3 Key Sequence Flows
 
-#### Sequence 1: Host Creates a Party
+#### Sequence 1: Host Creates a Squad
 
 ```mermaid
 sequenceDiagram
@@ -74,9 +74,9 @@ sequenceDiagram
     participant Drive as Google Drive API
     participant API as Pages Functions API
     participant Master as Master Spreadsheet
-    participant Party as Host Party Spreadsheet
+    participant Squad as Host Squad Spreadsheet
 
-    Host->>SPA: Click "Create Party" and fill wizard
+    Host->>SPA: Click "Create Squad" and fill wizard
     SPA->>GIS: Sign in + request drive.file access token
     GIS-->>SPA: ID Token + OAuth Access Token
     SPA->>API: GET /api/config
@@ -85,11 +85,11 @@ sequenceDiagram
     Drive-->>SPA: New spreadsheetId
     SPA->>Drive: Grant writer permission to serviceAccountEmail
     Drive-->>SPA: Permission created
-    SPA->>API: POST /api/parties (Authorization: Host ID Token, spreadsheetId, config)
+    SPA->>API: POST /api/squads (Authorization: Host ID Token, spreadsheetId, config)
     API->>API: Verify Host ID Token against Google JWKS
-    API->>Party: Initialize 6 tabs + header rows + Config + Host member
-    API->>Master: Append party index row (partyCode -> spreadsheetId)
-    API-->>SPA: 201 Created (partyCode, inviteUrl, partyState)
+    API->>Squad: Initialize 6 tabs + header rows + Config + Host member
+    API->>Master: Append squad index row (squadCode -> spreadsheetId)
+    API-->>SPA: 201 Created (squadCode, inviteUrl, squadState)
 ```
 
 #### Sequence 2: Joiner Joins, Submits Availability & Logs Expense with Receipt
@@ -99,24 +99,24 @@ sequenceDiagram
     actor Joiner
     participant SPA as React Frontend
     participant API as Pages Functions API
-    participant Party as Host Party Spreadsheet
+    participant Squad as Host Squad Spreadsheet
 
-    Joiner->>SPA: Open invite link /p/:code
-    SPA->>API: GET /api/parties/:code (optional X-Party-Passcode)
-    API->>Party: Single spreadsheets.values.batchGet (excludes Receipts)
-    Party-->>API: Config, Members, Availability, Expenses, Settlements
-    API-->>SPA: Hydrated PartyState + passcode gate status
+    Joiner->>SPA: Open invite link /s/:code
+    SPA->>API: GET /api/squads/:code (optional X-Squad-Passcode)
+    API->>Squad: Single spreadsheets.values.batchGet (excludes Receipts)
+    Squad-->>API: Config, Members, Availability, Expenses, Settlements
+    API-->>SPA: Hydrated SquadState + passcode gate status
     Joiner->>SPA: Enter name or pick existing name ("Who are you?")
-    SPA->>API: POST /api/parties/:code/members
-    API->>Party: Append row to Members tab
+    SPA->>API: POST /api/squads/:code/members
+    API->>Squad: Append row to Members tab
     API-->>SPA: Assigned memberId (saved in localStorage)
     Joiner->>SPA: Toggle available dates & save
-    SPA->>API: PUT /api/parties/:code/availability/:memberId
-    API->>Party: Upsert member row in Availability tab
+    SPA->>API: PUT /api/squads/:code/availability/:memberId
+    API->>Squad: Upsert member row in Availability tab
     Joiner->>SPA: Log expense + select receipt image
     SPA->>SPA: Compress image on canvas (<= 130 KB) & split into Base64 chunks
-    SPA->>API: POST /api/parties/:code/expenses (with receiptChunks)
-    API->>Party: Append row to Receipts tab + Append row to Expenses tab
+    SPA->>API: POST /api/squads/:code/expenses (with receiptChunks)
+    API->>Squad: Append row to Receipts tab + Append row to Expenses tab
     API-->>SPA: Updated expense + receiptId
 ```
 
@@ -126,15 +126,15 @@ sequenceDiagram
 
 All writes use Google Sheets API v4 with **`valueInputOption=RAW`** so user-supplied text (e.g., `=IMPORTXML(...)`, `+123`) is never evaluated as a spreadsheet formula.
 
-### 3.1 Developer's Master Spreadsheet (`Parties` tab)
+### 3.1 Developer's Master Spreadsheet (`Squads` tab)
 
 The Master Spreadsheet lives in the developer's Google account and is shared (`Editor`) with the Service Account. It acts strictly as an index and routing registry—**Joiner details, availability, expenses, and receipts are never duplicated here**.
 
 | Col | Field | Type | Description |
 | --- | --- | --- | --- |
-| `A` | `partyCode` | `string` | Unique short code (e.g., `8`-char unambiguous Crockford/base32 code like `K7M9P2XQ`) |
+| `A` | `squadCode` | `string` | Unique short code (e.g., `8`-char unambiguous Crockford/base32 code like `K7M9P2XQ`) |
 | `B` | `spreadsheetId` | `string` | Google Spreadsheet ID in the Host's Drive |
-| `C` | `title` | `string` | Party title (displayed in Host's "My Parties" list) |
+| `C` | `title` | `string` | Squad title (displayed in Host's "My Squads" list) |
 | `D` | `hostSub` | `string` | Verified Google `sub` ID of the Host |
 | `E` | `hostName` | `string` | Host's Google display name |
 | `F` | `hostEmail` | `string` | Host's Google email |
@@ -148,17 +148,17 @@ The Master Spreadsheet lives in the developer's Google account and is shared (`E
 
 ---
 
-### 3.2 Host's Party Spreadsheet (6 Tabs)
+### 3.2 Host's Squad Spreadsheet (6 Tabs)
 
-Created in the Host's Google Drive and initialized by `POST /api/parties` with 6 tabs:
+Created in the Host's Google Drive and initialized by `POST /api/squads` with 6 tabs:
 
 #### Tab 1: `Config` (Key-Value Table: Columns `A:B`)
 Row 1 header: `key | value`.
 
 | Key | Type | Description |
 | --- | --- | --- |
-| `partyCode` | `string` | Matches Master Spreadsheet `partyCode` |
-| `title` | `string` | Party title |
+| `squadCode` | `string` | Matches Master Spreadsheet `squadCode` |
+| `title` | `string` | Squad title |
 | `description` | `string` | Optional notes/location/details |
 | `hostSub` | `string` | Host's verified Google `sub` |
 | `hostMemberId` | `string` | Member ID representing the Host inside `Members` |
@@ -258,7 +258,7 @@ All backend endpoints live under `/functions/api/` and run on Cloudflare Workers
 2. **Host Google ID Token Verification**:
    - Host requests send `Authorization: Bearer <google_id_token>`.
    - Backend fetches Google's public JWKS (`https://www.googleapis.com/oauth2/v3/certs`, edge-cached per `Cache-Control`), verifies the RS256 signature via `crypto.subtle.verify`, validates `iss` (`accounts.google.com` or `https://accounts.google.com`), `aud === GOOGLE_CLIENT_ID`, and `exp > now`.
-   - Extracts `sub`, `email`, `name`, and verifies `sub === party.config.hostSub` on Host-only mutations.
+   - Extracts `sub`, `email`, `name`, and verifies `sub === squad.config.hostSub` on Host-only mutations.
 
 ### 4.2 Endpoints Reference
 
@@ -266,19 +266,19 @@ All backend endpoints live under `/functions/api/` and run on Cloudflare Workers
 | --- | --- | --- |
 | `GET /api/config` | Public | Returns `{ googleClientId, serviceAccountEmail, supportedCurrencies }`. |
 | `GET /api/fx?from=JPY&to=HKD` | Public | Returns `{ from, to, rate, source, fetchedAt }`. Fetches `https://open.er-api.com/v6/latest/{from}` with fallback to `https://api.frankfurter.app/latest?from={from}&to={to}`; edge-cached for **6 hours**. |
-| `GET /api/my-parties` | Host ID Token | Queries Master Spreadsheet `Parties` tab filtered by verified `hostSub`. Returns Host's created parties sorted by `updatedAt DESC`. |
-| `POST /api/parties` | Host ID Token | Body: `{ spreadsheetId, title, description, dateMode, candidateStartDate, candidateEndDate, targetDurationDays, confirmedStartDate, confirmedEndDate, baseCurrency, passcode? }`. Verifies SA can access `spreadsheetId`, creates/initializes the 6 tabs, inserts `Config` + Host row in `Members`, generates unique `partyCode`, appends to Master Sheet, returns `201 { partyCode, state }`. |
-| `GET /api/parties/:code` | Optional `X-Party-Passcode` | Looks up `partyCode` in Master Sheet (edge-cached 5 min). If `passcodeHash` is set and header is missing/invalid, returns `401 { requiresPasscode: true, title, hostName }` without leaking party details. Otherwise runs a **single `spreadsheets.values.batchGet`** across `Config!A:B`, `Members!A:F`, `Availability!A:C`, `Expenses!A:N`, `Settlements!A:I` (explicitly **excluding `Receipts`**) and returns hydrated `PartyState`. |
-| `PATCH /api/parties/:code` | Host ID Token | Updates party settings/phase: `status` (`planning` -> `active` -> `settling` -> `settled`, or reopen), `confirmedStartDate`/`confirmedEndDate`, `title`, `description`, `settlementMode`, or `passcode`. Syncs `status`/`title`/`passcodeHash`/`updatedAt` to Master Sheet. |
-| `POST /api/parties/:code/members` | Passcode (if set) | Body: `{ displayName }`. Appends new active member to `Members` tab and updates `memberCount` in Master Sheet. Returns `{ member }`. (Supports joining dynamically in any phase.) |
-| `DELETE /api/parties/:code/members/:memberId` | Host ID Token | Soft-deletes member (`isActive = false` in `Members` tab) resolved server-side by `memberId`, and decrements `memberCount` in Master Sheet. |
-| `PUT /api/parties/:code/availability/:memberId` | Passcode (if set) | Body: `{ dates: string[] }`. Validates `YYYY-MM-DD` dates within candidate range and upserts `memberId` row in `Availability` tab. |
-| `POST /api/parties/:code/expenses` | Passcode (if set) | Rejects with `409` if `status` is `settling` or `settled`. Body: `{ item, paidByMemberId, originalAmount, currency, fxRate, baseAmountMinor, splitMemberIds, note, createdByMemberId, receipt? }`. If `receipt` is provided (`mimeType`, `chunks[1..4]`), validates chunk limits and appends to `Receipts` first, then appends to `Expenses`. |
-| `PATCH /api/parties/:code/expenses/:expenseId` | Passcode (if set) | Rejects with `409` if locked. Resolves row by `expenseId` server-side; updates editable fields and `updatedAt`. |
-| `DELETE /api/parties/:code/expenses/:expenseId` | Passcode (if set) | Rejects with `409` if locked. Soft-deletes (`isDeleted = true`) by `expenseId`. |
-| `GET /api/parties/:code/receipts/:receiptId` | Passcode (if set) | Lazy-loads the matching row from `Receipts`, reassembles Base64 chunks, and returns `image/webp` or `image/jpeg` binary with `Cache-Control: public, max-age=86400`. |
-| `POST /api/parties/:code/settlements` | Host ID Token | Locks party into `settling` (if not already), clears/replaces or generates persisted `Settlements` rows from the active settlement plan (`simplified` or `pairwise`), and updates Master Sheet status. |
-| `PATCH /api/parties/:code/settlements/:settlementId` | Passcode (if set) | Updates `status` (`pending` \| `paid` \| `confirmed`), `markedByMemberId`, `markedAt`, and optional `note` on a persisted `Settlements` row. Also auto-transitions party to `settled` (or lets Host mark settled) when all rows are `confirmed`. |
+| `GET /api/my-squads` | Host ID Token | Queries Master Spreadsheet `Squads` tab filtered by verified `hostSub`. Returns Host's created squads sorted by `updatedAt DESC`. |
+| `POST /api/squads` | Host ID Token | Body: `{ spreadsheetId, title, description, dateMode, candidateStartDate, candidateEndDate, targetDurationDays, confirmedStartDate, confirmedEndDate, baseCurrency, passcode? }`. Verifies SA can access `spreadsheetId`, creates/initializes the 6 tabs, inserts `Config` + Host row in `Members`, generates unique `squadCode`, appends to Master Sheet, returns `201 { squadCode, state }`. |
+| `GET /api/squads/:code` | Optional `X-Squad-Passcode` | Looks up `squadCode` in Master Sheet (edge-cached 5 min). If `passcodeHash` is set and header is missing/invalid, returns `401 { requiresPasscode: true, title, hostName }` without leaking squad details. Otherwise runs a **single `spreadsheets.values.batchGet`** across `Config!A:B`, `Members!A:F`, `Availability!A:C`, `Expenses!A:N`, `Settlements!A:I` (explicitly **excluding `Receipts`**) and returns hydrated `SquadState`. |
+| `PATCH /api/squads/:code` | Host ID Token | Updates squad settings/phase: `status` (`planning` -> `active` -> `settling` -> `settled`, or reopen), `confirmedStartDate`/`confirmedEndDate`, `title`, `description`, `settlementMode`, or `passcode`. Syncs `status`/`title`/`passcodeHash`/`updatedAt` to Master Sheet. |
+| `POST /api/squads/:code/members` | Passcode (if set) | Body: `{ displayName }`. Appends new active member to `Members` tab and updates `memberCount` in Master Sheet. Returns `{ member }`. (Supports joining dynamically in any phase.) |
+| `DELETE /api/squads/:code/members/:memberId` | Host ID Token | Soft-deletes member (`isActive = false` in `Members` tab) resolved server-side by `memberId`, and decrements `memberCount` in Master Sheet. |
+| `PUT /api/squads/:code/availability/:memberId` | Passcode (if set) | Body: `{ dates: string[] }`. Validates `YYYY-MM-DD` dates within candidate range and upserts `memberId` row in `Availability` tab. |
+| `POST /api/squads/:code/expenses` | Passcode (if set) | Rejects with `409` if `status` is `settling` or `settled`. Body: `{ item, paidByMemberId, originalAmount, currency, fxRate, baseAmountMinor, splitMemberIds, note, createdByMemberId, receipt? }`. If `receipt` is provided (`mimeType`, `chunks[1..4]`), validates chunk limits and appends to `Receipts` first, then appends to `Expenses`. |
+| `PATCH /api/squads/:code/expenses/:expenseId` | Passcode (if set) | Rejects with `409` if locked. Resolves row by `expenseId` server-side; updates editable fields and `updatedAt`. |
+| `DELETE /api/squads/:code/expenses/:expenseId` | Passcode (if set) | Rejects with `409` if locked. Soft-deletes (`isDeleted = true`) by `expenseId`. |
+| `GET /api/squads/:code/receipts/:receiptId` | Passcode (if set) | Lazy-loads the matching row from `Receipts`, reassembles Base64 chunks, and returns `image/webp` or `image/jpeg` binary with `Cache-Control: public, max-age=86400`. |
+| `POST /api/squads/:code/settlements` | Host ID Token | Locks squad into `settling` (if not already), clears/replaces or generates persisted `Settlements` rows from the active settlement plan (`simplified` or `pairwise`), and updates Master Sheet status. |
+| `PATCH /api/squads/:code/settlements/:settlementId` | Passcode (if set) | Updates `status` (`pending` \| `paid` \| `confirmed`), `markedByMemberId`, `markedAt`, and optional `note` on a persisted `Settlements` row. Also auto-transitions squad to `settled` (or lets Host mark settled) when all rows are `confirmed`. |
 
 ---
 
@@ -363,10 +363,10 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
   - *(3 transfers directly reflecting individual expenses)*
 
 #### Persisted Checklist Behavior
-- Before clicking **"End Party & Lock Expenses"**, the Settlement tab shows a live preview (with the `Simplified` / `Pairwise` toggle).
-- When the Host clicks **"End Party"**, the Host chooses/confirms the active mode (`simplified` by default) and writes the transfer rows into the `Settlements` tab so members can mark `Pending -> Paid -> Confirmed`.
+- Before clicking **"End Squad & Lock Expenses"**, the Settlement tab shows a live preview (with the `Simplified` / `Pairwise` toggle).
+- When the Host clicks **"End Squad"**, the Host chooses/confirms the active mode (`simplified` by default) and writes the transfer rows into the `Settlements` tab so members can mark `Pending -> Paid -> Confirmed`.
 - The alternative breakdown remains viewable as a **read-only "Breakdown View"** toggle so the group never has conflicting Paid checkboxes across two different transfer graphs.
-- If the Host clicks **"Reopen Party"** to add/edit forgotten expenses, existing settlement rows are marked superseded/reset until the Host locks and finalizes again.
+- If the Host clicks **"Reopen Squad"** to add/edit forgotten expenses, existing settlement rows are marked superseded/reset until the Host locks and finalizes again.
 
 #### WhatsApp / Telegram Copy Summary Templates
 
@@ -380,12 +380,12 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 • C → A: HK$13.00 [Pending]
 • B → A: HK$4.00 [Paid ✅]
 
-🔗 View receipts & details: https://gaap3.pages.dev/p/K7M9P2XQ
+🔗 View receipts & details: https://gaap3.pages.dev/s/K7M9P2XQ
 ```
 
 **Traditional Chinese (`zh-TW`):**
 ```text
-🎉 gaap3 — 東京燒肉派對
+🎉 gaap3 — 東京燒肉小隊
 📅 已確定日期：2026年12月24日 – 12月25日
 💰 總開支：HK$39.00（3 人）
 
@@ -393,7 +393,7 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 • C → A：HK$13.00 [未付款]
 • B → A：HK$4.00 [已付款 ✅]
 
-🔗 查看收據及明細：https://gaap3.pages.dev/p/K7M9P2XQ
+🔗 查看收據及明細：https://gaap3.pages.dev/s/K7M9P2XQ
 ```
 
 ---
@@ -418,14 +418,14 @@ gaap3/
 │       │   ├── googleAuth.ts   # Service Account Web Crypto JWT + ID token JWKS verifier
 │       │   ├── sheets.ts       # Sheets API v4 wrapper (RAW mode, batchGet, ID lookup)
 │       │   ├── crypto.ts       # Passcode salted SHA-256 + timing-safe compare
-│       │   └── cache.ts        # Edge cache helpers (partyCode -> spreadsheetId, FX)
+│       │   └── cache.ts        # Edge cache helpers (squadCode -> spreadsheetId, FX)
 │       ├── config.ts
 │       ├── fx.ts
-│       ├── my-parties.ts
-│       └── parties/
-│           ├── index.ts        # POST /api/parties
+│       ├── my-squads.ts
+│       └── squads/
+│           ├── index.ts        # POST /api/squads
 │           └── [code]/
-│               ├── index.ts    # GET, PATCH /api/parties/:code
+│               ├── index.ts    # GET, PATCH /api/squads/:code
 │               ├── members.ts
 │               ├── availability/[memberId].ts
 │               ├── expenses/
@@ -447,14 +447,14 @@ gaap3/
 │   │   └── receiptCompressor.ts# Client-side canvas compression & Base64 chunking
 │   ├── components/
 │   │   ├── layout/             # Mobile shell, bottom nav, language toggle (EN / 繁中)
-│   │   ├── party/              # PasscodeGate, WhoAreYouModal, PhaseBanner
+│   │   ├── squad/              # PasscodeGate, WhoAreYouModal, PhaseBanner
 │   │   ├── dates/              # CalendarHeatmap, RangeLeaderboard, ConfirmDateDrawer
 │   │   ├── expenses/           # ExpenseForm, CurrencyFxPicker, SplitChips, ReceiptLightbox
 │   │   └── settlement/         # TransferChecklist, PairwiseToggle, CopySummaryButton
 │   └── pages/
-│       ├── HomePage.tsx        # Hero + Recent Parties + Host "My Parties"
-│       ├── CreatePartyPage.tsx # Step-by-step Create Wizard
-│       └── PartyPage.tsx       # /p/:code main workspace
+│       ├── HomePage.tsx        # Hero + Recent Squads + Host "My Squads"
+│       ├── CreateSquadPage.tsx # Step-by-step Create Wizard
+│       └── SquadPage.tsx       # /s/:code main workspace
 ├── package.json
 └── wrangler.toml
 ```
@@ -463,20 +463,20 @@ gaap3/
 
 1. **Home (`/`)**:
    - Top bar with **"gaap3"**, language toggle (`EN / 繁中`), and **"Host Sign In"** (Google button).
-   - Quick **"Join by Code"** input + **"Create a Party"** primary CTA.
-   - **Recent Parties** (from `localStorage`) for Joiners returning without login.
-   - **My Hosted Parties** (from `GET /api/my-parties`) when Host is signed in.
-2. **Create Party Wizard (`/create`)**:
-   - Step 1: Party Name, Base Currency (`HKD`, `USD`, `JPY`, `TWD`, etc.), Optional Passcode.
+   - Quick **"Join by Code"** input + **"Create a Squad"** primary CTA.
+   - **Recent Squads** (from `localStorage`) for Joiners returning without login.
+   - **My Hosted Squads** (from `GET /api/my-squads`) when Host is signed in.
+2. **Create Squad Wizard (`/create`)**:
+   - Step 1: Squad Name, Base Currency (`HKD`, `USD`, `JPY`, `TWD`, etc.), Optional Passcode.
    - Step 2: Date Mode (`Find Single Date` / `Find Continuous Date Range` with optional target `K` days / `Already Confirmed — Skip`).
-   - Step 3: One-tap **"Sign in with Google & Create Party Sheet in My Drive"** -> shows shareable invite link + QR/Copy Invite button.
-3. **Party Workspace (`/p/:code`)**:
+   - Step 3: One-tap **"Sign in with Google & Create Squad Sheet in My Drive"** -> shows shareable invite link + QR/Copy Invite button.
+3. **Squad Workspace (`/s/:code`)**:
    - **Passcode Gate** (only if Host enabled a passcode).
    - **"Who Are You?" Picker** (pick an existing member chip or type a new name to join dynamically).
-   - **Phase Banner** (`Planning` -> `Active` -> `Settling` -> `Settled`) with Host quick actions (`Confirm Date`, `End Party`, `Reopen`, `Settings`).
+   - **Phase Banner** (`Planning` -> `Active` -> `Settling` -> `Settled`) with Host quick actions (`Confirm Date`, `End Squad`, `Reopen`, `Settings`).
    - **3 Bottom Tabs** (on mobile):
      - **Dates**: Interactive tap/drag calendar heatmap + top single dates or top continuous date ranges (showing both headcount and consecutive day count) + member availability matrix.
-     - **Expenses**: Running party total, quick `+ Add Expense` FAB, multi-currency input with auto-fetched + editable FX rate, participant split toggle chips, optional receipt thumbnail -> lazy-loaded lightbox.
+     - **Expenses**: Running squad total, quick `+ Add Expense` FAB, multi-currency input with auto-fetched + editable FX rate, participant split toggle chips, optional receipt thumbnail -> lazy-loaded lightbox.
      - **Settle**: Per-member paid/share summary cards, Simplified Transfer checklist (with `Simplified` / `Pairwise` toggle), Paid/Confirmed toggles, and **Copy Summary**.
 
 ### 6.3 Client-Side Receipt Compression Pipeline
@@ -484,11 +484,11 @@ gaap3/
 1. User picks a photo (`<input type="file" accept="image/*" capture="environment">`).
 2. Browser draws image onto an offscreen `<canvas>` scaled proportionally so `max(width, height) <= 1000px`.
 3. Iterative encoding starting at `image/webp` (fallback `image/jpeg` on older iOS/Safari if WebP unavailable) with quality stepping `0.78 -> 0.65 -> 0.52 -> 0.40` (and downscaling to `800px` if still oversized) until binary size `<= 130 KB` (`<= 174,000` Base64 characters, fitting cleanly inside `4 × 45,000`-char cells).
-4. Split Base64 string into up to 4 chunks (`chunk1..chunk4`) and send with `POST /api/parties/:code/expenses`.
+4. Split Base64 string into up to 4 chunks (`chunk1..chunk4`) and send with `POST /api/squads/:code/expenses`.
 
 ### 6.4 Built-In Local Mock Mode
 
-Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `localStorage` with seeded sample parties (multi-day range & multi-currency expenses). This lets developers and reviewers test the entire UI, heatmap math, receipt compression, and settlement flows locally with zero GCP or Cloudflare setup.
+Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `localStorage` with seeded sample squads (multi-day range & multi-currency expenses). This lets developers and reviewers test the entire UI, heatmap math, receipt compression, and settlement flows locally with zero GCP or Cloudflare setup.
 
 ---
 
@@ -498,9 +498,9 @@ Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `lo
 | --- | --- |
 | **Spreadsheet Formula Injection** (`=IMPORTXML`, `+cmd`, `@SUM`) | Every Google Sheets write (`append`, `update`, `batchUpdate`) strictly sets `valueInputOption=RAW`. |
 | **Stale Row Index Corruption** (concurrent edits shifting row numbers) | Clients never pass sheet row numbers. Every `PATCH`/`PUT`/`DELETE` resolves the target row by immutable ID (`memberId`, `expenseId`, `settlementId`) server-side before updating. |
-| **Google Sheets API Rate Limits** (60 reads + 60 writes / min / Service Account) | (1) Cache `partyCode -> spreadsheetId` in edge cache for 5 min; (2) Fetch entire party state in **1 `batchGet`** call; (3) Exclude `Receipts` from initial load and lazy-load per receipt with 24h `Cache-Control`; (4) Refresh via manual pull/button + focus-refresh cooldown (`>= 15s`), no aggressive polling. |
-| **Passcode Brute Force & Leakage** | Passcodes are hashed with random 16-byte salt + SHA-256 (`crypto.subtle`) and verified via constant-time comparison. `GET /api/parties/:code` withholds all party rows until passcode matches. |
-| **Host Impersonation** | Host-only endpoints verify Google ID Token signature via Google's JWKS and require `token.sub === party.config.hostSub`. |
+| **Google Sheets API Rate Limits** (60 reads + 60 writes / min / Service Account) | (1) Cache `squadCode -> spreadsheetId` in edge cache for 5 min; (2) Fetch entire squad state in **1 `batchGet`** call; (3) Exclude `Receipts` from initial load and lazy-load per receipt with 24h `Cache-Control`; (4) Refresh via manual pull/button + focus-refresh cooldown (`>= 15s`), no aggressive polling. |
+| **Passcode Brute Force & Leakage** | Passcodes are hashed with random 16-byte salt + SHA-256 (`crypto.subtle`) and verified via constant-time comparison. `GET /api/squads/:code` withholds all squad rows until passcode matches. |
+| **Host Impersonation** | Host-only endpoints verify Google ID Token signature via Google's JWKS and require `token.sub === squad.config.hostSub`. |
 | **FX API Outages** | Primary (`open.er-api.com`) + fallback (`api.frankfurter.app`) edge-cached 6h; user can always type or override the FX rate manually in the UI. |
 
 ---
@@ -514,7 +514,7 @@ Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `lo
    - Create **OAuth 2.0 Client ID** (Web application): add Authorized JavaScript Origins (`http://localhost:5173`, `https://<your-project>.pages.dev`).
    - Create a **Service Account** (e.g., `gaap3-bot@<project>.iam.gserviceaccount.com`) and download its JSON key (`client_email` and `private_key`).
 2. **Developer's Master Spreadsheet**:
-   - Create a blank Google Sheet in your own Drive, rename Sheet1 to `Parties`, add header row `A1:M1` (`partyCode`, `spreadsheetId`, `title`, `hostSub`, `hostName`, `hostEmail`, `status`, `dateMode`, `baseCurrency`, `passcodeHash`, `memberCount`, `createdAt`, `updatedAt`).
+   - Create a blank Google Sheet in your own Drive, rename Sheet1 to `Squads`, add header row `A1:M1` (`squadCode`, `spreadsheetId`, `title`, `hostSub`, `hostName`, `hostEmail`, `status`, `dateMode`, `baseCurrency`, `passcodeHash`, `memberCount`, `createdAt`, `updatedAt`).
    - Share the Master Spreadsheet with the Service Account email as **Editor**.
    - Copy its `spreadsheetId` from the URL.
 3. **Cloudflare Pages Deployment ($0 Free Tier)**:
@@ -533,5 +533,5 @@ Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `lo
 | --- | --- | --- |
 | **Phase 1: Core Engine & Scaffolding** | Initialize Vite + React + TS + Tailwind + Vitest; implement `/shared/` (`currencies.ts`, `dateFinder.ts`, `settlement.ts`, `summaryFormatter.ts`) and `mockStore.ts`. | Unit tests covering single-date ties, continuous range `BigInt` ranking, multi-currency integer splitting, simplified vs. pairwise settlement (`A=30, B=9, C=0` test case), and `en`/`zh-TW` summaries. |
 | **Phase 2: Mobile-First UI & i18n** | Build Home, Create Wizard, Passcode Gate, Who-Are-You Picker, Dates Heatmap (single + continuous range bars), Expenses tab + `<canvas>` receipt compressor, Settlement checklist + Copy Summary, and `EN / 繁中` dictionary. | Interactive end-to-end walkthrough in `VITE_MOCK_MODE=true` across mobile (`390px`) and desktop viewports. |
-| **Phase 3: Cloudflare Functions + Google Integration** | Implement Web Crypto Service Account JWT & JWKS verification, Master & Party Sheets CRUD (`RAW` mode, `batchGet`), lazy receipt chunking, FX endpoint, and GIS `drive.file` Host flow. | Local `wrangler pages dev` integration test against a test Master Spreadsheet and Host Google account. |
-| **Phase 4: Polish & Deployment** | Error states, offline/rate-limit retry UX, PWA icons/meta, README + setup guide, deploy to Cloudflare Pages. | Production smoke test: Host creates party -> Joiner joins on phone -> logs JPY expense + receipt -> Host ends party -> Copy Summary verified. |
+| **Phase 3: Cloudflare Functions + Google Integration** | Implement Web Crypto Service Account JWT & JWKS verification, Master & Squad Sheets CRUD (`RAW` mode, `batchGet`), lazy receipt chunking, FX endpoint, and GIS `drive.file` Host flow. | Local `wrangler pages dev` integration test against a test Master Spreadsheet and Host Google account. |
+| **Phase 4: Polish & Deployment** | Error states, offline/rate-limit retry UX, PWA icons/meta, README + setup guide, deploy to Cloudflare Pages. | Production smoke test: Host creates squad -> Joiner joins on phone -> logs JPY expense + receipt -> Host ends squad -> Copy Summary verified. |

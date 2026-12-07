@@ -1,6 +1,6 @@
 import { formatMinor } from './currencies';
 import { computePairwiseTransfers, computeSimplifiedTransfers } from './settlement';
-import type { Locale, PartyState, SettlementMode, SettlementStatus } from './types';
+import type { Locale, SquadState, SettlementMode, SettlementStatus } from './types';
 
 function statusBadge(status: SettlementStatus, locale: Locale): string {
   if (locale === 'zh-TW') {
@@ -14,12 +14,12 @@ function statusBadge(status: SettlementStatus, locale: Locale): string {
 }
 
 export function formatWhatsAppSummary(
-  state: PartyState,
+  state: SquadState,
   mode: SettlementMode,
   locale: Locale,
-  partyUrl: string,
+  squadUrl: string,
 ): string {
-  const { config, members, expenses, settlements } = state;
+  const { config, members, expenses, settlements, poolDeposits = [] } = state;
   const memberName = (id: string) =>
     members.find((m) => m.memberId === id)?.displayName ?? id;
 
@@ -74,8 +74,8 @@ export function formatWhatsAppSummary(
   } else {
     const computed =
       mode === 'simplified'
-        ? computeSimplifiedTransfers(members, expenses)
-        : computePairwiseTransfers(members, expenses);
+        ? computeSimplifiedTransfers(members, expenses, poolDeposits)
+        : computePairwiseTransfers(members, expenses, poolDeposits);
     if (computed.length === 0) {
       lines.push(locale === 'zh-TW' ? '• 無需轉帳 🎉' : '• All settled, no transfers needed 🎉');
     } else {
@@ -90,8 +90,8 @@ export function formatWhatsAppSummary(
   lines.push('');
   lines.push(
     locale === 'zh-TW'
-      ? `🔗 查看收據及明細：${partyUrl}`
-      : `🔗 View receipts & details: ${partyUrl}`,
+      ? `🔗 查看收據及明細：${squadUrl}`
+      : `🔗 View receipts & details: ${squadUrl}`,
   );
 
   return lines.join('\n');

@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { PartyConfig } from '../../shared/types';
-import { buildPartyIcs } from '../../src/utils/icsExport';
+import type { SquadConfig } from '../../shared/types';
+import { buildSquadIcs } from '../../src/utils/icsExport';
 
-describe('buildPartyIcs', () => {
+describe('buildSquadIcs', () => {
   it('builds a valid RFC 5545 all-day VEVENT with exclusive DTEND across month boundary', () => {
-    const config: PartyConfig = {
-      partyCode: 'TOKYO26',
+    const config: SquadConfig = {
+      squadCode: 'TOKYO26',
       title: 'Tokyo, BBQ; Night',
       description: 'Line 1\nLine 2',
       hostSub: 'sub',
@@ -23,12 +23,12 @@ describe('buildPartyIcs', () => {
       updatedAt: '',
     };
 
-    const ics = buildPartyIcs(config, 'https://gaap3.pages.dev/p/TOKYO26');
+    const ics = buildSquadIcs(config, 'https://gaap3.pages.dev/s/TOKYO26');
     expect(ics).toContain('BEGIN:VCALENDAR');
     expect(ics).toContain('DTSTART;VALUE=DATE:20261230');
     expect(ics).toContain('DTEND;VALUE=DATE:20270101');
     expect(ics).toContain('SUMMARY:Tokyo\\, BBQ\\; Night');
-    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\ngaap3: https://gaap3.pages.dev/p/TOKYO26');
+    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\ngaap3: https://gaap3.pages.dev/s/TOKYO26');
     expect(ics).toContain('END:VCALENDAR');
   });
 });

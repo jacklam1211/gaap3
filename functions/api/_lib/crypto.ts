@@ -14,7 +14,7 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-export function generatePartyCode(length = 8): string {
+export function generateSquadCode(length = 8): string {
   const bytes = new Uint8Array(length);
   crypto.getRandomValues(bytes);
   let code = '';

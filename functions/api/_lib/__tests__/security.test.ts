@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { PartyState } from '../../../../shared/types';
-import { sanitizePartyStateForClient } from '../db';
+import type { SquadState } from '../../../../shared/types';
+import { sanitizeSquadStateForClient } from '../db';
 import { serverErrorResponse } from '../types';
 import {
   isValidCalendarDate,
@@ -11,15 +11,15 @@ import {
   validateNumericString,
   validateReceiptPayload,
 } from '../validation';
-import { buildReceiptHeaders } from '../../parties/[code]/receipts/[receiptId]';
+import { buildReceiptHeaders } from '../../squads/[code]/receipts/[receiptId]';
 
-function makeSamplePartyState(): PartyState {
+function makeSampleSquadState(): SquadState {
   return {
     hasPasscode: true,
     hostName: 'Alex',
     currentMemberId: 'mem_host',
     config: {
-      partyCode: 'ABCD1234',
+      squadCode: 'ABCD1234',
       title: 'Weekend Trip',
       description: '',
       hostSub: 'google_sub_123456',
@@ -43,19 +43,19 @@ function makeSamplePartyState(): PartyState {
   };
 }
 
-describe('sanitizePartyStateForClient (SEC-01)', () => {
+describe('sanitizeSquadStateForClient (SEC-01)', () => {
   it('preserves config.hostSub with isHost=true for the verified host', () => {
-    const raw = makeSamplePartyState();
-    const sanitized = sanitizePartyStateForClient(raw, 'google:google_sub_123456');
+    const raw = makeSampleSquadState();
+    const sanitized = sanitizeSquadStateForClient(raw, 'google:google_sub_123456');
 
     expect(sanitized.isHost).toBe(true);
     expect(sanitized.config.hostSub).toBe(raw.config.hostSub);
   });
 
   it('redacts config.hostSub with isHost=false for guests, other users, and null callers', () => {
-    const raw = makeSamplePartyState();
+    const raw = makeSampleSquadState();
     for (const caller of ['guest:abcdef123456', 'google:other_sub_999', null, undefined]) {
-      const sanitized = sanitizePartyStateForClient(raw, caller);
+      const sanitized = sanitizeSquadStateForClient(raw, caller);
       expect(sanitized.isHost).toBe(false);
       expect(sanitized.config.hostSub).toBe('');
     }
@@ -65,15 +65,15 @@ describe('sanitizePartyStateForClient (SEC-01)', () => {
 });
 
 describe('buildReceiptHeaders (SEC-03)', () => {
-  it('sets private no-store + Vary: X-Party-Passcode + nosniff for passcode-protected parties', () => {
+  it('sets private no-store + Vary: X-Squad-Passcode + nosniff for passcode-protected squads', () => {
     const headers = buildReceiptHeaders('image/webp', true);
     expect(headers['Content-Type']).toBe('image/webp');
     expect(headers['Cache-Control']).toBe('private, no-store');
-    expect(headers.Vary).toBe('X-Party-Passcode');
+    expect(headers.Vary).toBe('X-Squad-Passcode');
     expect(headers['X-Content-Type-Options']).toBe('nosniff');
   });
 
-  it('sets private cache (never public) + nosniff for parties without a passcode', () => {
+  it('sets private cache (never public) + nosniff for squads without a passcode', () => {
     const headers = buildReceiptHeaders('image/jpeg', false);
     expect(headers['Content-Type']).toBe('image/jpeg');
     expect(headers['Cache-Control']).toBe('private, max-age=3600');
@@ -89,12 +89,12 @@ describe('serverErrorResponse (SEC-08)', () => {
     try {
       const secretId = 'internal-db-secret-token';
       const internalErr = new Error(`D1 query failed on ${secretId}`);
-      const res = serverErrorResponse('GET /api/test', internalErr, 'Failed to load party');
+      const res = serverErrorResponse('GET /api/test', internalErr, 'Failed to load squad');
 
       expect(res.status).toBe(500);
       expect(res.headers.get('Cache-Control')).toBe('no-store');
       const body = (await res.json()) as { error: string };
-      expect(body).toEqual({ error: 'Failed to load party' });
+      expect(body).toEqual({ error: 'Failed to load squad' });
       expect(JSON.stringify(body)).not.toContain(secretId);
       expect(spy).toHaveBeenCalledTimes(1);
     } finally {

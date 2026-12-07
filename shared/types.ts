@@ -1,17 +1,17 @@
-export type PartyStatus = 'planning' | 'active' | 'settling' | 'settled';
+export type SquadStatus = 'planning' | 'active' | 'settling' | 'settled';
 export type DateMode = 'single' | 'range' | 'confirmed';
 export type SettlementMode = 'simplified' | 'pairwise';
 export type SettlementStatus = 'pending' | 'paid' | 'confirmed';
 export type Locale = 'en' | 'zh-TW';
 export type AuthMode = 'google' | 'guest';
 
-export interface PartyConfig {
-  partyCode: string;
+export interface SquadConfig {
+  squadCode: string;
   title: string;
   description: string;
   hostSub: string;
   hostMemberId: string;
-  status: PartyStatus;
+  status: SquadStatus;
   dateMode: DateMode;
   candidateStartDate: string; // YYYY-MM-DD or ''
   candidateEndDate: string; // YYYY-MM-DD or ''
@@ -24,13 +24,13 @@ export interface PartyConfig {
   updatedAt: string;
 }
 
-export interface PartySummary {
-  partyCode: string;
+export interface SquadSummary {
+  squadCode: string;
   title: string;
   hostSub: string;
   hostName: string;
   hostEmail: string;
-  status: PartyStatus;
+  status: SquadStatus;
   dateMode: DateMode;
   baseCurrency: string;
   hasPasscode: boolean;
@@ -54,6 +54,34 @@ export interface AvailabilityRecord {
   memberId: string;
   dates: string[]; // sorted YYYY-MM-DD (available)
   updatedAt: string;
+}
+
+export const POOL_PAYER_ID = '__POOL__';
+
+export type BringItemStatus = 'unclaimed' | 'claimed' | 'packed';
+
+export interface BringItem {
+  itemId: string;
+  name: string;
+  quantity: string;
+  note: string;
+  status: BringItemStatus;
+  claimedByMemberId: string | null;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface PoolDeposit {
+  depositId: string;
+  treasurerMemberId: string;
+  perPersonBaseMinor: number;
+  contributorMemberIds: string[];
+  note: string;
+  createdByMemberId: string;
+  createdAt: string;
+  updatedAt: string;
+  isDeleted: boolean;
 }
 
 export interface Expense {
@@ -91,16 +119,18 @@ export interface SettlementRecord {
   note: string;
 }
 
-export interface PartyState {
+export interface SquadState {
   isHost?: boolean;
   hasPasscode: boolean;
   hostName: string;
   currentMemberId?: string | null;
-  config: PartyConfig;
+  config: SquadConfig;
   members: Member[];
   availability: AvailabilityRecord[];
   expenses: Expense[];
   settlements: SettlementRecord[];
+  bringItems?: BringItem[];
+  poolDeposits?: PoolDeposit[];
 }
 
 export interface SingleDateStat {
@@ -138,6 +168,7 @@ export interface MemberBalance {
   memberId: string;
   totalPaidMinor: number;
   totalShareMinor: number;
+  poolHeldMinor?: number;
   netMinor: number; // > 0 means should receive; < 0 means owes
 }
 
@@ -164,7 +195,7 @@ export interface PasscodeChallenge {
   requiresPasscode: true;
   title: string;
   hostName: string;
-  partyCode: string;
+  squadCode: string;
   encryptionVersion?: number;
   passcodeSalt?: string;
 }
@@ -204,14 +235,32 @@ export interface EncryptedSettlementWire {
   updatedAt: string;
 }
 
-export interface EncryptedPartyEnvelope {
+export interface EncryptedBringItemWire {
+  itemId: string;
+  status: BringItemStatus;
+  itemPayload: string;
+  itemIv: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EncryptedPoolDepositWire {
+  depositId: string;
+  depositPayload: string;
+  depositIv: string;
+  isDeleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EncryptedSquadEnvelope {
   encryptionVersion: 1;
-  partyCode: string;
+  squadCode: string;
   isHost: boolean;
   hasPasscode: boolean;
   passcodeSalt: string;
-  wrappedPartyKey: string;
-  status: PartyStatus;
+  wrappedSquadKey: string;
+  status: SquadStatus;
   currentMemberId: string | null;
   configPayload: string;
   configIv: string;
@@ -221,13 +270,15 @@ export interface EncryptedPartyEnvelope {
   availability: EncryptedAvailabilityWire[];
   expenses: EncryptedExpenseWire[];
   settlements: EncryptedSettlementWire[];
+  bringItems?: EncryptedBringItemWire[];
+  poolDeposits?: EncryptedPoolDepositWire[];
 }
 
-export interface EncryptedPartySummaryRow {
+export interface EncryptedSquadSummaryRow {
   encryptionVersion: 1;
-  partyCode: string;
+  squadCode: string;
   hostSub: string;
-  status: PartyStatus;
+  status: SquadStatus;
   hasPasscode: boolean;
   memberCount: number;
   configPayload: string;

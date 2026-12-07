@@ -6,7 +6,7 @@ import {
   convertToBaseMinor,
   formatMinor,
 } from '@shared/currencies';
-import type { Expense, Member, ReceiptChunkPayload } from '@shared/types';
+import { POOL_PAYER_ID, type Expense, type Member, type ReceiptChunkPayload } from '@shared/types';
 import { useI18n } from '@/i18n';
 import { apiClient } from '@/services/apiClient';
 import { compressReceiptImage } from '@/services/receiptCompressor';
@@ -15,6 +15,7 @@ interface ExpenseFormModalProps {
   baseCurrency: string;
   members: Member[];
   currentMemberId: string;
+  hasActivePool?: boolean;
   initialExpense: Expense | null;
   onSave: (payload: {
     item: string;
@@ -34,6 +35,7 @@ export function ExpenseFormModal({
   baseCurrency,
   members,
   currentMemberId,
+  hasActivePool = false,
   initialExpense,
   onSave,
   onClose,
@@ -179,6 +181,9 @@ export function ExpenseFormModal({
                 onChange={(e) => setPaidByMemberId(e.target.value)}
                 className="w-full rounded-2xl border border-[#E2E8F0] bg-[#F3F6FA] px-3 py-2.5 text-sm font-bold text-[#232B38]"
               >
+                {(hasActivePool || initialExpense?.paidByMemberId === POOL_PAYER_ID) && (
+                  <option value={POOL_PAYER_ID}>{t('poolPayerName')}</option>
+                )}
                 {activeMembers.map((m) => (
                   <option key={m.memberId} value={m.memberId}>
                     {m.displayName}

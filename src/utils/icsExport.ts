@@ -1,4 +1,4 @@
-import type { PartyConfig } from '@shared/types';
+import type { SquadConfig } from '@shared/types';
 
 function toIcsDate(isoDate: string): string {
   return isoDate.replace(/-/g, '');
@@ -26,16 +26,16 @@ function formatUtcStamp(date = new Date()): string {
 }
 
 /**
- * Generates an RFC 5545 all-day `.ics` calendar file for a confirmed party.
+ * Generates an RFC 5545 all-day `.ics` calendar file for a confirmed squad.
  * Per spec, DTEND is exclusive (+1 day after confirmedEndDate).
  */
-export function buildPartyIcs(config: PartyConfig, partyUrl: string): string {
+export function buildSquadIcs(config: SquadConfig, squadUrl: string): string {
   const startIso = config.confirmedStartDate;
   if (!startIso) return '';
   const endIso = config.confirmedEndDate || startIso;
   const exclusiveEndIso = addOneUtcDay(endIso);
 
-  const descriptionParts = [config.description?.trim(), `gaap3: ${partyUrl}`].filter(
+  const descriptionParts = [config.description?.trim(), `gaap3: ${squadUrl}`].filter(
     Boolean,
   );
 
@@ -46,13 +46,13 @@ export function buildPartyIcs(config: PartyConfig, partyUrl: string): string {
     'CALSCALE:GREGORIAN',
     'METHOD:PUBLISH',
     'BEGIN:VEVENT',
-    `UID:${config.partyCode}@gaap3.app`,
+    `UID:${config.squadCode}@gaap3.app`,
     `DTSTAMP:${formatUtcStamp()}`,
     `DTSTART;VALUE=DATE:${toIcsDate(startIso)}`,
     `DTEND;VALUE=DATE:${toIcsDate(exclusiveEndIso)}`,
     `SUMMARY:${escapeIcsText(config.title)}`,
     `DESCRIPTION:${escapeIcsText(descriptionParts.join('\n'))}`,
-    `URL:${partyUrl}`,
+    `URL:${squadUrl}`,
     'END:VEVENT',
     'END:VCALENDAR',
   ];
@@ -60,15 +60,15 @@ export function buildPartyIcs(config: PartyConfig, partyUrl: string): string {
   return lines.join('\r\n');
 }
 
-export function downloadPartyIcs(config: PartyConfig, partyUrl: string): void {
-  const content = buildPartyIcs(config, partyUrl);
+export function downloadSquadIcs(config: SquadConfig, squadUrl: string): void {
+  const content = buildSquadIcs(config, squadUrl);
   if (!content) return;
 
   const blob = new Blob([content], { type: 'text/calendar;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
-  a.download = `${config.partyCode.toLowerCase()}-party.ics`;
+  a.download = `${config.squadCode.toLowerCase()}-squad.ics`;
   document.body.appendChild(a);
   a.click();
   document.body.removeChild(a);

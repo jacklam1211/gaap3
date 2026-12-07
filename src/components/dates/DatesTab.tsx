@@ -5,13 +5,13 @@ import {
   computeSingleDateHeatmap,
   enumerateDates,
 } from '@shared/dateFinder';
-import type { ContinuousRangeStat, PartyState } from '@shared/types';
+import type { ContinuousRangeStat, SquadState } from '@shared/types';
 import { useI18n } from '@/i18n';
-import { downloadPartyIcs } from '@/utils/icsExport';
-import { buildPartyInviteUrl } from '@/services/keyStore';
+import { downloadSquadIcs } from '@/utils/icsExport';
+import { buildSquadInviteUrl } from '@/services/keyStore';
 
 interface DatesTabProps {
-  state: PartyState;
+  state: SquadState;
   currentMemberId: string | null;
   isHost: boolean;
   onSaveAvailability: (dates: string[]) => Promise<void>;
@@ -204,8 +204,8 @@ export function DatesTab({
   };
 
   const handleExportIcs = () => {
-    const url = buildPartyInviteUrl(config.partyCode);
-    downloadPartyIcs(config, url);
+    const url = buildSquadInviteUrl(config.squadCode);
+    downloadSquadIcs(config, url);
   };
 
   const hasConfirmed = Boolean(config.confirmedStartDate);

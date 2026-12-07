@@ -7,29 +7,34 @@ import {
   encryptBytes,
   encryptJson,
   generateClientId,
-  generateClientPartyCode,
-  generatePartyKey,
+  generateClientSquadCode,
+  generateSquadKey,
   generatePasscodeSalt,
-  importPartyKey,
-  unwrapPartyKey,
-  wrapPartyKey,
+  importSquadKey,
+  unwrapSquadKey,
+  wrapSquadKey,
 } from '@shared/e2ee';
 import { computePairwiseTransfers, computeSimplifiedTransfers } from '@shared/settlement';
 import type {
   AvailabilityRecord,
+  BringItem,
+  BringItemStatus,
   DateMode,
+  EncryptedBringItemWire,
   EncryptedExpenseWire,
   EncryptedMemberWire,
-  EncryptedPartyEnvelope,
-  EncryptedPartySummaryRow,
+  EncryptedSquadEnvelope,
+  EncryptedSquadSummaryRow,
+  EncryptedPoolDepositWire,
   EncryptedReceiptResponse,
   Expense,
   FxRateResponse,
   Member,
-  PartyConfig,
-  PartyState,
-  PartyStatus,
-  PartySummary,
+  SquadConfig,
+  SquadState,
+  SquadStatus,
+  SquadSummary,
+  PoolDeposit,
   PublicConfig,
   ReceiptChunkPayload,
   SettlementMode,
@@ -38,10 +43,10 @@ import type {
 } from '@shared/types';
 import type { HostAuthSession } from './googleDrive';
 import {
-  clearPartySecrets,
-  getSavedPartyKey,
+  clearSquadSecrets,
+  getSavedSquadKey,
   getSavedPasscodeVerifier,
-  savePartyKey,
+  saveSquadKey,
   savePasscodeVerifier,
 } from './keyStore';
 import { createDemoHostSession, mockStore } from './mockStore';
@@ -49,7 +54,7 @@ import { createDemoHostSession, mockStore } from './mockStore';
 export const IS_MOCK_MODE = import.meta.env.VITE_MOCK_MODE === 'true';
 
 const HOST_SESSION_KEY = 'gaap3_host_session';
-const RECENT_PARTIES_KEY = 'gaap3_recent_parties';
+const RECENT_SQUADS_KEY = 'gaap3_recent_squads';
 const GUEST_TOKEN_KEY = 'gaap3_guest_token';
 
 const AVATAR_PALETTE = [
@@ -63,8 +68,8 @@ const AVATAR_PALETTE = [
   '#EF4444',
 ];
 
-export interface RecentPartyItem {
-  partyCode: string;
+export interface RecentSquadItem {
+  squadCode: string;
   title: string;
   hostName: string;
   visitedAt: string;
@@ -72,12 +77,12 @@ export interface RecentPartyItem {
 
 export class MissingKeyError extends Error {
   code = 'MISSING_E2EE_KEY';
-  constructor(message = 'Missing party encryption key') {
+  constructor(message = 'Missing squad encryption key') {
     super(message);
   }
 }
 
-type DecryptedConfigPayload = PartyConfig & {
+type DecryptedConfigPayload = SquadConfig & {
   hostName?: string;
   hostEmail?: string;
 };
@@ -109,7 +114,23 @@ interface DecryptedSettlementPayload {
   note: string;
 }
 
-const decryptedStateCache = new Map<string, PartyState>();
+interface DecryptedBringItemPayload {
+  name: string;
+  quantity: string;
+  note: string;
+  claimedByMemberId: string | null;
+  createdByMemberId: string;
+}
+
+interface DecryptedPoolDepositPayload {
+  treasurerMemberId: string;
+  perPersonBaseMinor: number;
+  contributorMemberIds: string[];
+  note: string;
+  createdByMemberId: string;
+}
+
+const decryptedStateCache = new Map<string, SquadState>();
 const decryptedHostEmailCache = new Map<string, string>();
 
 export function getSavedHostSession(): HostAuthSession | null {
@@ -132,26 +153,26 @@ export function saveHostSession(session: HostAuthSession | null): void {
   else localStorage.setItem(HOST_SESSION_KEY, JSON.stringify(session));
 }
 
-export function getRecentParties(): RecentPartyItem[] {
-  const raw = localStorage.getItem(RECENT_PARTIES_KEY);
+export function getRecentSquads(): RecentSquadItem[] {
+  const raw = localStorage.getItem(RECENT_SQUADS_KEY);
   if (!raw) return [];
   try {
-    return JSON.parse(raw) as RecentPartyItem[];
+    return JSON.parse(raw) as RecentSquadItem[];
   } catch {
     return [];
   }
 }
 
-export function recordRecentParty(item: RecentPartyItem): void {
-  const existing = getRecentParties().filter((p) => p.partyCode !== item.partyCode);
+export function recordRecentSquad(item: RecentSquadItem): void {
+  const existing = getRecentSquads().filter((p) => p.squadCode !== item.squadCode);
   const next = [item, ...existing].slice(0, 10);
-  localStorage.setItem(RECENT_PARTIES_KEY, JSON.stringify(next));
+  localStorage.setItem(RECENT_SQUADS_KEY, JSON.stringify(next));
 }
 
-export function removeRecentParty(partyCode: string): void {
-  const normalized = partyCode.trim().toUpperCase();
-  const next = getRecentParties().filter((p) => p.partyCode.toUpperCase() !== normalized);
-  localStorage.setItem(RECENT_PARTIES_KEY, JSON.stringify(next));
+export function removeRecentSquad(squadCode: string): void {
+  const normalized = squadCode.trim().toUpperCase();
+  const next = getRecentSquads().filter((p) => p.squadCode.toUpperCase() !== normalized);
+  localStorage.setItem(RECENT_SQUADS_KEY, JSON.stringify(next));
 }
 
 export function getOrCreateGuestToken(): string {
@@ -173,7 +194,7 @@ function buildIdentityHeaders(
 ): Record<string, string> {
   const headers: Record<string, string> = {};
   if (withJson) headers['Content-Type'] = 'application/json';
-  if (passcodeHeader) headers['X-Party-Passcode'] = passcodeHeader;
+  if (passcodeHeader) headers['X-Squad-Passcode'] = passcodeHeader;
   if (authSession?.idToken) {
     headers.Authorization = `Bearer ${authSession.idToken}`;
   } else {
@@ -187,12 +208,12 @@ function resolveClientAuthKey(authSession?: HostAuthSession | null): string {
   return `guest:${getOrCreateGuestToken()}`;
 }
 
-export function getSavedPasscode(partyCode: string): string {
-  return localStorage.getItem(`gaap3_passcode_${partyCode.toUpperCase()}`) ?? '';
+export function getSavedPasscode(squadCode: string): string {
+  return localStorage.getItem(`gaap3_passcode_${squadCode.toUpperCase()}`) ?? '';
 }
 
-export function savePasscode(partyCode: string, passcode: string): void {
-  const key = `gaap3_passcode_${partyCode.toUpperCase()}`;
+export function savePasscode(squadCode: string, passcode: string): void {
+  const key = `gaap3_passcode_${squadCode.toUpperCase()}`;
   if (!passcode) localStorage.removeItem(key);
   else localStorage.setItem(key, passcode);
 }
@@ -219,14 +240,14 @@ async function apiFetch<T>(url: string, init?: RequestInit): Promise<T> {
 }
 
 async function decryptMemberWire(
-  partyCode: string,
-  partyKey: CryptoKey,
+  squadCode: string,
+  squadKey: CryptoKey,
   m: EncryptedMemberWire,
 ): Promise<Member> {
   const profile = await decryptJson<DecryptedMemberProfile>(
-    partyKey,
+    squadKey,
     { payload: m.profilePayload, iv: m.profileIv },
-    buildAad(partyCode, 'member', m.memberId),
+    buildAad(squadCode, 'member', m.memberId),
   );
   return {
     memberId: m.memberId,
@@ -240,15 +261,15 @@ async function decryptMemberWire(
 }
 
 async function decryptExpenseWire(
-  partyCode: string,
-  partyKey: CryptoKey,
+  squadCode: string,
+  squadKey: CryptoKey,
   e: EncryptedExpenseWire,
   fallbackCurrency: string,
 ): Promise<Expense> {
   const payload = await decryptJson<DecryptedExpensePayload>(
-    partyKey,
+    squadKey,
     { payload: e.expensePayload, iv: e.expenseIv },
-    buildAad(partyCode, 'expense', e.expenseId),
+    buildAad(squadCode, 'expense', e.expenseId),
   );
   return {
     expenseId: e.expenseId,
@@ -269,18 +290,18 @@ async function decryptExpenseWire(
 }
 
 async function decryptEnvelope(
-  envelope: EncryptedPartyEnvelope,
-  partyKey: CryptoKey,
-): Promise<PartyState> {
-  const code = envelope.partyCode.toUpperCase();
+  envelope: EncryptedSquadEnvelope,
+  squadKey: CryptoKey,
+): Promise<SquadState> {
+  const code = envelope.squadCode.toUpperCase();
   const rawCfg = await decryptJson<DecryptedConfigPayload>(
-    partyKey,
+    squadKey,
     { payload: envelope.configPayload, iv: envelope.configIv },
     buildAad(code, 'config'),
   );
 
-  const config: PartyConfig = {
-    partyCode: code,
+  const config: SquadConfig = {
+    squadCode: code,
     title: rawCfg.title ?? '',
     description: rawCfg.description ?? '',
     hostSub: envelope.isHost ? rawCfg.hostSub ?? '' : '',
@@ -298,12 +319,12 @@ async function decryptEnvelope(
     updatedAt: envelope.updatedAt || rawCfg.updatedAt || envelope.createdAt,
   };
 
-  const [members, availability, expenses, settlements] = await Promise.all([
-    Promise.all(envelope.members.map((m) => decryptMemberWire(code, partyKey, m))),
+  const [members, availability, expenses, settlements, bringItems, poolDeposits] = await Promise.all([
+    Promise.all(envelope.members.map((m) => decryptMemberWire(code, squadKey, m))),
     Promise.all(
       envelope.availability.map(async (a): Promise<AvailabilityRecord> => {
         const dates = await decryptJson<string[]>(
-          partyKey,
+          squadKey,
           { payload: a.datesPayload, iv: a.datesIv },
           buildAad(code, 'availability', a.memberId),
         );
@@ -315,12 +336,12 @@ async function decryptEnvelope(
       }),
     ),
     Promise.all(
-      envelope.expenses.map((e) => decryptExpenseWire(code, partyKey, e, config.baseCurrency)),
+      envelope.expenses.map((e) => decryptExpenseWire(code, squadKey, e, config.baseCurrency)),
     ),
     Promise.all(
       envelope.settlements.map(async (s): Promise<SettlementRecord> => {
         const payload = await decryptJson<DecryptedSettlementPayload>(
-          partyKey,
+          squadKey,
           { payload: s.settlementPayload, iv: s.settlementIv },
           buildAad(code, 'settlement', s.settlementId),
         );
@@ -337,9 +358,51 @@ async function decryptEnvelope(
         };
       }),
     ),
+    Promise.all(
+      (envelope.bringItems ?? []).map(async (b): Promise<BringItem> => {
+        const payload = await decryptJson<DecryptedBringItemPayload>(
+          squadKey,
+          { payload: b.itemPayload, iv: b.itemIv },
+          buildAad(code, 'bring', b.itemId),
+        );
+        return {
+          itemId: b.itemId,
+          name: payload.name ?? '',
+          quantity: payload.quantity ?? '',
+          note: payload.note ?? '',
+          status: b.status ?? 'unclaimed',
+          claimedByMemberId: payload.claimedByMemberId ?? null,
+          createdByMemberId: payload.createdByMemberId ?? '',
+          createdAt: b.createdAt,
+          updatedAt: b.updatedAt,
+        };
+      }),
+    ),
+    Promise.all(
+      (envelope.poolDeposits ?? []).map(async (d): Promise<PoolDeposit> => {
+        const payload = await decryptJson<DecryptedPoolDepositPayload>(
+          squadKey,
+          { payload: d.depositPayload, iv: d.depositIv },
+          buildAad(code, 'pool', d.depositId),
+        );
+        return {
+          depositId: d.depositId,
+          treasurerMemberId: payload.treasurerMemberId ?? '',
+          perPersonBaseMinor: Number(payload.perPersonBaseMinor ?? 0) || 0,
+          contributorMemberIds: Array.isArray(payload.contributorMemberIds)
+            ? payload.contributorMemberIds
+            : [],
+          note: payload.note ?? '',
+          createdByMemberId: payload.createdByMemberId ?? '',
+          createdAt: d.createdAt,
+          updatedAt: d.updatedAt,
+          isDeleted: d.isDeleted,
+        };
+      }),
+    ),
   ]);
 
-  const state: PartyState = {
+  const state: SquadState = {
     isHost: envelope.isHost,
     hasPasscode: envelope.hasPasscode,
     hostName: rawCfg.hostName ?? '',
@@ -349,6 +412,8 @@ async function decryptEnvelope(
     availability,
     expenses,
     settlements,
+    bringItems,
+    poolDeposits,
   };
 
   decryptedStateCache.set(code, state);
@@ -358,23 +423,23 @@ async function decryptEnvelope(
   return state;
 }
 
-async function requirePartyCryptoKey(code: string): Promise<CryptoKey> {
-  const raw = getSavedPartyKey(code);
+async function requireSquadCryptoKey(code: string): Promise<CryptoKey> {
+  const raw = getSavedSquadKey(code);
   if (!raw) {
     throw new MissingKeyError();
   }
-  return importPartyKey(raw);
+  return importSquadKey(raw);
 }
 
-async function ensureCachedPartyState(
+async function ensureCachedSquadState(
   code: string,
   passcode?: string,
   authSession?: HostAuthSession | null,
-): Promise<PartyState> {
+): Promise<SquadState> {
   const normalized = code.trim().toUpperCase();
   const cached = decryptedStateCache.get(normalized);
   if (cached) return cached;
-  return apiClient.getParty(normalized, passcode, authSession);
+  return apiClient.getSquad(normalized, passcode, authSession);
 }
 
 function disambiguateName(baseName: string, existingActiveNames: string[]): string {
@@ -400,32 +465,32 @@ export const apiClient = {
     );
   },
 
-  async getMyParties(host: HostAuthSession): Promise<PartySummary[]> {
-    if (IS_MOCK_MODE) return mockStore.getMyParties(host);
-    const data = await apiFetch<{ parties: (EncryptedPartySummaryRow | PartySummary)[] }>(
-      '/api/my-parties',
+  async getMySquads(host: HostAuthSession): Promise<SquadSummary[]> {
+    if (IS_MOCK_MODE) return mockStore.getMySquads(host);
+    const data = await apiFetch<{ squads: (EncryptedSquadSummaryRow | SquadSummary)[] }>(
+      '/api/my-squads',
       {
         headers: { Authorization: `Bearer ${host.idToken}` },
       },
     );
 
     return Promise.all(
-      data.parties.map(async (item): Promise<PartySummary> => {
+      data.squads.map(async (item): Promise<SquadSummary> => {
         if (!('encryptionVersion' in item)) {
           return item;
         }
-        const rawKey = getSavedPartyKey(item.partyCode);
+        const rawKey = getSavedSquadKey(item.squadCode);
         if (rawKey) {
           try {
-            const key = await importPartyKey(rawKey);
+            const key = await importSquadKey(rawKey);
             const cfg = await decryptJson<DecryptedConfigPayload>(
               key,
               { payload: item.configPayload, iv: item.configIv },
-              buildAad(item.partyCode, 'config'),
+              buildAad(item.squadCode, 'config'),
             );
             return {
-              partyCode: item.partyCode,
-              title: cfg.title || item.partyCode,
+              squadCode: item.squadCode,
+              title: cfg.title || item.squadCode,
               hostSub: item.hostSub,
               hostName: cfg.hostName ?? host.name,
               hostEmail: cfg.hostEmail ?? host.email,
@@ -443,7 +508,7 @@ export const apiClient = {
           }
         }
         return {
-          partyCode: item.partyCode,
+          squadCode: item.squadCode,
           title: '',
           hostSub: item.hostSub,
           hostName: '',
@@ -461,7 +526,7 @@ export const apiClient = {
     );
   },
 
-  async createParty(
+  async createSquad(
     host: HostAuthSession,
     input: {
       title: string;
@@ -475,21 +540,21 @@ export const apiClient = {
       baseCurrency: string;
       passcode?: string;
     },
-  ): Promise<{ partyCode: string; state: PartyState }> {
+  ): Promise<{ squadCode: string; state: SquadState }> {
     if (IS_MOCK_MODE) {
-      return mockStore.createParty(host, input);
+      return mockStore.createSquad(host, input);
     }
 
-    const { rawBase64Url: partyKeyRaw, key: partyKey } = await generatePartyKey();
+    const { rawBase64Url: squadKeyRaw, key: squadKey } = await generateSquadKey();
     const hostMemberId = generateClientId('mem');
     const now = new Date().toISOString();
-    const status: PartyStatus = input.dateMode === 'confirmed' ? 'active' : 'planning';
+    const status: SquadStatus = input.dateMode === 'confirmed' ? 'active' : 'planning';
     const trimmedPasscode = input.passcode?.trim() ?? '';
 
     for (let attempt = 0; attempt < 3; attempt++) {
-      const partyCode = generateClientPartyCode(8);
+      const squadCode = generateClientSquadCode(8);
       const configPayloadObj: DecryptedConfigPayload = {
-        partyCode,
+        squadCode,
         title: input.title.trim(),
         description: (input.description ?? '').trim(),
         hostSub: host.sub,
@@ -519,25 +584,25 @@ export const apiClient = {
       };
 
       const [encConfig, encHostProfile] = await Promise.all([
-        encryptJson(partyKey, configPayloadObj, buildAad(partyCode, 'config')),
-        encryptJson(partyKey, hostProfileObj, buildAad(partyCode, 'member', hostMemberId)),
+        encryptJson(squadKey, configPayloadObj, buildAad(squadCode, 'config')),
+        encryptJson(squadKey, hostProfileObj, buildAad(squadCode, 'member', hostMemberId)),
       ]);
 
       let passcodeVerifier = '';
       let passcodeSalt = '';
-      let wrappedPartyKey = '';
+      let wrappedSquadKey = '';
       if (trimmedPasscode) {
         passcodeSalt = generatePasscodeSalt();
-        const derived = await derivePasscodeKeys(trimmedPasscode, passcodeSalt, partyCode);
+        const derived = await derivePasscodeKeys(trimmedPasscode, passcodeSalt, squadCode);
         passcodeVerifier = derived.authVerifier;
-        wrappedPartyKey = await wrapPartyKey(partyKeyRaw, derived.wrapKey, partyCode);
+        wrappedSquadKey = await wrapSquadKey(squadKeyRaw, derived.wrapKey, squadCode);
       }
 
       try {
         const res = await apiFetch<{
-          partyCode: string;
-          encrypted: EncryptedPartyEnvelope;
-        }>('/api/parties', {
+          squadCode: string;
+          encrypted: EncryptedSquadEnvelope;
+        }>('/api/squads', {
           method: 'POST',
           headers: {
             'Content-Type': 'application/json',
@@ -545,7 +610,7 @@ export const apiClient = {
           },
           body: JSON.stringify({
             encryptionVersion: 1,
-            partyCode,
+            squadCode,
             hostMemberId,
             status,
             configPayload: encConfig.payload,
@@ -553,38 +618,38 @@ export const apiClient = {
             hostProfilePayload: encHostProfile.payload,
             hostProfileIv: encHostProfile.iv,
             ...(passcodeVerifier
-              ? { passcodeVerifier, passcodeSalt, wrappedPartyKey }
+              ? { passcodeVerifier, passcodeSalt, wrappedSquadKey }
               : {}),
           }),
         });
 
-        savePartyKey(partyCode, partyKeyRaw);
+        saveSquadKey(squadCode, squadKeyRaw);
         if (passcodeVerifier) {
-          savePasscodeVerifier(partyCode, passcodeVerifier);
+          savePasscodeVerifier(squadCode, passcodeVerifier);
         }
-        const state = await decryptEnvelope(res.encrypted, partyKey);
-        return { partyCode: res.partyCode, state };
+        const state = await decryptEnvelope(res.encrypted, squadKey);
+        return { squadCode: res.squadCode, state };
       } catch (err) {
         const e = err as Error & { status?: number; code?: string };
-        if (e.status === 409 && e.code === 'PARTY_CODE_TAKEN' && attempt < 2) {
+        if (e.status === 409 && e.code === 'SQUAD_CODE_TAKEN' && attempt < 2) {
           continue;
         }
         throw err;
       }
     }
 
-    throw new Error('Failed to allocate unique party code');
+    throw new Error('Failed to allocate unique squad code');
   },
 
-  async getParty(
+  async getSquad(
     code: string,
     passcode?: string,
     authSession?: HostAuthSession | null,
     options?: { passcodeSalt?: string },
-  ): Promise<PartyState> {
+  ): Promise<SquadState> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) {
-      return mockStore.getParty(normalized, passcode, resolveClientAuthKey(authSession));
+      return mockStore.getSquad(normalized, passcode, resolveClientAuthKey(authSession));
     }
 
     let derivedAuthVerifier = '';
@@ -602,23 +667,23 @@ export const apiClient = {
     const headers = buildIdentityHeaders(authSession, passcodeHeader);
 
     const data = await apiFetch<{
-      state?: PartyState;
-      encrypted?: EncryptedPartyEnvelope;
-    }>(`/api/parties/${encodeURIComponent(normalized)}`, {
+      state?: SquadState;
+      encrypted?: EncryptedSquadEnvelope;
+    }>(`/api/squads/${encodeURIComponent(normalized)}`, {
       headers,
     });
 
     if (data.encrypted) {
-      let partyKeyRaw = getSavedPartyKey(normalized);
-      if (!partyKeyRaw && derivedWrapKey && data.encrypted.wrappedPartyKey) {
-        partyKeyRaw = await unwrapPartyKey(
-          data.encrypted.wrappedPartyKey,
+      let squadKeyRaw = getSavedSquadKey(normalized);
+      if (!squadKeyRaw && derivedWrapKey && data.encrypted.wrappedSquadKey) {
+        squadKeyRaw = await unwrapSquadKey(
+          data.encrypted.wrappedSquadKey,
           derivedWrapKey,
           normalized,
         );
-        savePartyKey(normalized, partyKeyRaw);
+        saveSquadKey(normalized, squadKeyRaw);
       }
-      if (!partyKeyRaw) {
+      if (!squadKeyRaw) {
         if (derivedAuthVerifier) {
           savePasscodeVerifier(normalized, derivedAuthVerifier);
         }
@@ -627,36 +692,36 @@ export const apiClient = {
       if (derivedAuthVerifier) {
         savePasscodeVerifier(normalized, derivedAuthVerifier);
       }
-      const partyKey = await importPartyKey(partyKeyRaw);
-      return decryptEnvelope(data.encrypted, partyKey);
+      const squadKey = await importSquadKey(squadKeyRaw);
+      return decryptEnvelope(data.encrypted, squadKey);
     }
 
     if (!data.state) {
-      throw new Error('Invalid party response');
+      throw new Error('Invalid squad response');
     }
     return data.state;
   },
 
-  async patchParty(
+  async patchSquad(
     code: string,
     host: HostAuthSession,
     patch: {
       title?: string;
       description?: string;
-      status?: PartyStatus;
+      status?: SquadStatus;
       confirmedStartDate?: string;
       confirmedEndDate?: string;
       settlementMode?: SettlementMode;
       passcode?: string | null;
     },
-  ): Promise<PartyState> {
+  ): Promise<SquadState> {
     const normalized = code.trim().toUpperCase();
-    if (IS_MOCK_MODE) return mockStore.patchParty(normalized, patch);
+    if (IS_MOCK_MODE) return mockStore.patchSquad(normalized, patch);
 
-    const partyKeyRaw = getSavedPartyKey(normalized);
-    if (!partyKeyRaw) throw new MissingKeyError();
-    const partyKey = await importPartyKey(partyKeyRaw);
-    const current = await ensureCachedPartyState(normalized, undefined, host);
+    const squadKeyRaw = getSavedSquadKey(normalized);
+    if (!squadKeyRaw) throw new MissingKeyError();
+    const squadKey = await importSquadKey(squadKeyRaw);
+    const current = await ensureCachedSquadState(normalized, undefined, host);
     const now = new Date().toISOString();
 
     const nextConfig: DecryptedConfigPayload = {
@@ -674,7 +739,7 @@ export const apiClient = {
       hostEmail: decryptedHostEmailCache.get(normalized) ?? host.email,
     };
 
-    const encConfig = await encryptJson(partyKey, nextConfig, buildAad(normalized, 'config'));
+    const encConfig = await encryptJson(squadKey, nextConfig, buildAad(normalized, 'config'));
     const bodyPayload: Record<string, unknown> = {
       status: nextConfig.status,
       configPayload: encConfig.payload,
@@ -689,17 +754,17 @@ export const apiClient = {
     } else if (typeof patch.passcode === 'string' && patch.passcode.trim()) {
       const salt = generatePasscodeSalt();
       const derived = await derivePasscodeKeys(patch.passcode.trim(), salt, normalized);
-      const wrapped = await wrapPartyKey(partyKeyRaw, derived.wrapKey, normalized);
+      const wrapped = await wrapSquadKey(squadKeyRaw, derived.wrapKey, normalized);
       bodyPayload.passcodeVerifier = derived.authVerifier;
       bodyPayload.passcodeSalt = salt;
-      bodyPayload.wrappedPartyKey = wrapped;
+      bodyPayload.wrappedSquadKey = wrapped;
       newVerifierToSave = derived.authVerifier;
     }
 
     const data = await apiFetch<{
-      state?: PartyState;
-      encrypted?: EncryptedPartyEnvelope;
-    }>(`/api/parties/${encodeURIComponent(normalized)}`, {
+      state?: SquadState;
+      encrypted?: EncryptedSquadEnvelope;
+    }>(`/api/squads/${encodeURIComponent(normalized)}`, {
       method: 'PATCH',
       headers: {
         'Content-Type': 'application/json',
@@ -716,22 +781,22 @@ export const apiClient = {
     }
 
     if (data.encrypted) {
-      return decryptEnvelope(data.encrypted, partyKey);
+      return decryptEnvelope(data.encrypted, squadKey);
     }
     return data.state!;
   },
 
-  async deleteParty(code: string, host: HostAuthSession): Promise<void> {
+  async deleteSquad(code: string, host: HostAuthSession): Promise<void> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) {
-      mockStore.deleteParty(normalized, host);
-      removeRecentParty(normalized);
+      mockStore.deleteSquad(normalized, host);
+      removeRecentSquad(normalized);
       savePasscode(normalized, '');
       return;
     }
 
-    await apiFetch<{ deleted: boolean; partyCode: string }>(
-      `/api/parties/${encodeURIComponent(normalized)}`,
+    await apiFetch<{ deleted: boolean; squadCode: string }>(
+      `/api/squads/${encodeURIComponent(normalized)}`,
       {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${host.idToken}` },
@@ -740,8 +805,8 @@ export const apiClient = {
 
     decryptedStateCache.delete(normalized);
     decryptedHostEmailCache.delete(normalized);
-    removeRecentParty(normalized);
-    clearPartySecrets(normalized);
+    removeRecentSquad(normalized);
+    clearSquadSecrets(normalized);
   },
 
   async addMember(
@@ -757,15 +822,15 @@ export const apiClient = {
       return mockStore.addMember(normalized, displayName, authMode, authKey);
     }
 
-    const partyKey = await requirePartyCryptoKey(normalized);
-    const current = await ensureCachedPartyState(normalized, passcode, authSession);
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(normalized, passcode, authSession);
     const activeNames = current.members.filter((m) => m.isActive).map((m) => m.displayName);
     const finalName = disambiguateName(displayName.trim(), activeNames);
     const avatarColor = AVATAR_PALETTE[current.members.length % AVATAR_PALETTE.length];
     const memberId = generateClientId('mem');
 
     const encProfile = await encryptJson(
-      partyKey,
+      squadKey,
       { displayName: finalName, avatarColor } satisfies DecryptedMemberProfile,
       buildAad(normalized, 'member', memberId),
     );
@@ -778,7 +843,7 @@ export const apiClient = {
     const data = await apiFetch<{
       member?: Member;
       encryptedMember?: EncryptedMemberWire;
-    }>(`/api/parties/${encodeURIComponent(normalized)}/members`, {
+    }>(`/api/squads/${encodeURIComponent(normalized)}/members`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -789,7 +854,7 @@ export const apiClient = {
     });
 
     if (data.encryptedMember) {
-      return decryptMemberWire(normalized, partyKey, data.encryptedMember);
+      return decryptMemberWire(normalized, squadKey, data.encryptedMember);
     }
     return data.member!;
   },
@@ -801,7 +866,7 @@ export const apiClient = {
       return;
     }
     await apiFetch(
-      `/api/parties/${encodeURIComponent(normalized)}/members/${encodeURIComponent(memberId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/members/${encodeURIComponent(memberId)}`,
       {
         method: 'DELETE',
         headers: { Authorization: `Bearer ${host.idToken}` },
@@ -826,8 +891,8 @@ export const apiClient = {
       );
     }
 
-    const partyKey = await requirePartyCryptoKey(normalized);
-    const current = await ensureCachedPartyState(normalized, passcode, authSession);
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(normalized, passcode, authSession);
     const { candidateStartDate, candidateEndDate } = current.config;
     const hasWindow = Boolean(candidateStartDate && candidateEndDate);
     const cleanDates = Array.from(
@@ -839,7 +904,7 @@ export const apiClient = {
     ).sort();
 
     const encDates = await encryptJson(
-      partyKey,
+      squadKey,
       cleanDates,
       buildAad(normalized, 'availability', memberId),
     );
@@ -849,7 +914,7 @@ export const apiClient = {
       true,
     );
     const data = await apiFetch<{ availability?: AvailabilityRecord; updatedAt?: string }>(
-      `/api/parties/${encodeURIComponent(normalized)}/availability/${encodeURIComponent(memberId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/availability/${encodeURIComponent(memberId)}`,
       {
         method: 'PUT',
         headers,
@@ -887,7 +952,7 @@ export const apiClient = {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) return mockStore.createExpense(normalized, body);
 
-    const partyKey = await requirePartyCryptoKey(normalized);
+    const squadKey = await requireSquadCryptoKey(normalized);
     const expenseId = generateClientId('exp');
     const receiptId = body.receipt ? generateClientId('rcp') : '';
 
@@ -904,7 +969,7 @@ export const apiClient = {
     };
 
     const encExpense = await encryptJson(
-      partyKey,
+      squadKey,
       expensePayloadObj,
       buildAad(normalized, 'expense', expenseId),
     );
@@ -916,7 +981,7 @@ export const apiClient = {
     if (body.receipt && receiptId) {
       const plainBytes = base64ToBytes(body.receipt.chunks.join(''));
       const encBytes = await encryptBytes(
-        partyKey,
+        squadKey,
         plainBytes,
         buildAad(normalized, 'receipt', receiptId),
       );
@@ -930,12 +995,12 @@ export const apiClient = {
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const pc = resolvePasscodeHeader(normalized, passcode);
-    if (pc) headers['X-Party-Passcode'] = pc;
+    if (pc) headers['X-Squad-Passcode'] = pc;
 
     const data = await apiFetch<{
       expense?: Expense;
       encryptedExpense?: EncryptedExpenseWire;
-    }>(`/api/parties/${encodeURIComponent(normalized)}/expenses`, {
+    }>(`/api/squads/${encodeURIComponent(normalized)}/expenses`, {
       method: 'POST',
       headers,
       body: JSON.stringify({
@@ -950,7 +1015,7 @@ export const apiClient = {
     if (data.encryptedExpense) {
       return decryptExpenseWire(
         normalized,
-        partyKey,
+        squadKey,
         data.encryptedExpense,
         expensePayloadObj.currency,
       );
@@ -967,8 +1032,8 @@ export const apiClient = {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) return mockStore.updateExpense(normalized, expenseId, patch);
 
-    const partyKey = await requirePartyCryptoKey(normalized);
-    const current = await ensureCachedPartyState(normalized, passcode);
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(normalized, passcode);
     const existing = current.expenses.find((e) => e.expenseId === expenseId);
     if (!existing) {
       throw new Error('Expense not found');
@@ -995,17 +1060,17 @@ export const apiClient = {
     };
 
     const encExpense = await encryptJson(
-      partyKey,
+      squadKey,
       payloadObj,
       buildAad(normalized, 'expense', expenseId),
     );
 
     const headers: Record<string, string> = { 'Content-Type': 'application/json' };
     const pc = resolvePasscodeHeader(normalized, passcode);
-    if (pc) headers['X-Party-Passcode'] = pc;
+    if (pc) headers['X-Squad-Passcode'] = pc;
 
     const data = await apiFetch<{ expense?: Expense; updatedAt?: string }>(
-      `/api/parties/${encodeURIComponent(normalized)}/expenses/${encodeURIComponent(expenseId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/expenses/${encodeURIComponent(expenseId)}`,
       {
         method: 'PATCH',
         headers,
@@ -1031,9 +1096,9 @@ export const apiClient = {
     }
     const headers: Record<string, string> = {};
     const pc = resolvePasscodeHeader(normalized, passcode);
-    if (pc) headers['X-Party-Passcode'] = pc;
+    if (pc) headers['X-Squad-Passcode'] = pc;
     await apiFetch(
-      `/api/parties/${encodeURIComponent(normalized)}/expenses/${encodeURIComponent(expenseId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/expenses/${encodeURIComponent(expenseId)}`,
       { method: 'DELETE', headers },
     );
   },
@@ -1044,20 +1109,20 @@ export const apiClient = {
 
     const headers: Record<string, string> = {};
     const pc = resolvePasscodeHeader(normalized, passcode);
-    if (pc) headers['X-Party-Passcode'] = pc;
+    if (pc) headers['X-Squad-Passcode'] = pc;
 
     const res = await fetch(
-      `/api/parties/${encodeURIComponent(normalized)}/receipts/${encodeURIComponent(receiptId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/receipts/${encodeURIComponent(receiptId)}`,
       { headers },
     );
     if (!res.ok) throw new Error('Failed to load receipt image');
 
     const contentType = res.headers.get('Content-Type') ?? '';
     if (contentType.includes('application/json')) {
-      const partyKey = await requirePartyCryptoKey(normalized);
+      const squadKey = await requireSquadCryptoKey(normalized);
       const encrypted = (await res.json()) as EncryptedReceiptResponse;
       const plainBytes = await decryptBytes(
-        partyKey,
+        squadKey,
         encrypted.dataBase64,
         encrypted.dataIv,
         buildAad(normalized, 'receipt', receiptId),
@@ -1074,19 +1139,19 @@ export const apiClient = {
     code: string,
     host: HostAuthSession,
     mode: SettlementMode,
-  ): Promise<PartyState> {
+  ): Promise<SquadState> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) return mockStore.finalizeSettlements(normalized, mode);
 
-    const partyKey = await requirePartyCryptoKey(normalized);
-    const current = await ensureCachedPartyState(normalized, undefined, host);
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(normalized, undefined, host);
     const transfers =
       mode === 'pairwise'
-        ? computePairwiseTransfers(current.members, current.expenses)
-        : computeSimplifiedTransfers(current.members, current.expenses);
+        ? computePairwiseTransfers(current.members, current.expenses, current.poolDeposits ?? [])
+        : computeSimplifiedTransfers(current.members, current.expenses, current.poolDeposits ?? []);
 
     const now = new Date().toISOString();
-    const nextStatus: PartyStatus = transfers.length === 0 ? 'settled' : 'settling';
+    const nextStatus: SquadStatus = transfers.length === 0 ? 'settled' : 'settling';
 
     const nextConfig: DecryptedConfigPayload = {
       ...current.config,
@@ -1099,7 +1164,7 @@ export const apiClient = {
     };
 
     const [encConfig, encSettlements] = await Promise.all([
-      encryptJson(partyKey, nextConfig, buildAad(normalized, 'config')),
+      encryptJson(squadKey, nextConfig, buildAad(normalized, 'config')),
       Promise.all(
         transfers.map(async (t) => {
           const settlementId = generateClientId('stl');
@@ -1113,7 +1178,7 @@ export const apiClient = {
             note: '',
           };
           const enc = await encryptJson(
-            partyKey,
+            squadKey,
             payloadObj,
             buildAad(normalized, 'settlement', settlementId),
           );
@@ -1128,9 +1193,9 @@ export const apiClient = {
     ]);
 
     const data = await apiFetch<{
-      state?: PartyState;
-      encrypted?: EncryptedPartyEnvelope;
-    }>(`/api/parties/${encodeURIComponent(normalized)}/settlements`, {
+      state?: SquadState;
+      encrypted?: EncryptedSquadEnvelope;
+    }>(`/api/squads/${encodeURIComponent(normalized)}/settlements`, {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
@@ -1145,7 +1210,7 @@ export const apiClient = {
     });
 
     if (data.encrypted) {
-      return decryptEnvelope(data.encrypted, partyKey);
+      return decryptEnvelope(data.encrypted, squadKey);
     }
     return data.state!;
   },
@@ -1157,7 +1222,7 @@ export const apiClient = {
     markedByMemberId: string,
     passcode?: string,
     authSession?: HostAuthSession | null,
-  ): Promise<PartyState> {
+  ): Promise<SquadState> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) {
       return mockStore.updateSettlementStatus(
@@ -1169,8 +1234,8 @@ export const apiClient = {
       );
     }
 
-    const partyKey = await requirePartyCryptoKey(normalized);
-    const current = await ensureCachedPartyState(normalized, passcode, authSession);
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(normalized, passcode, authSession);
     const existing = current.settlements.find((s) => s.settlementId === settlementId);
     if (!existing) {
       throw new Error('Settlement transfer not found');
@@ -1188,7 +1253,7 @@ export const apiClient = {
     };
 
     const enc = await encryptJson(
-      partyKey,
+      squadKey,
       payloadObj,
       buildAad(normalized, 'settlement', settlementId),
     );
@@ -1199,10 +1264,10 @@ export const apiClient = {
     );
 
     const data = await apiFetch<{
-      state?: PartyState;
-      encrypted?: EncryptedPartyEnvelope;
+      state?: SquadState;
+      encrypted?: EncryptedSquadEnvelope;
     }>(
-      `/api/parties/${encodeURIComponent(normalized)}/settlements/${encodeURIComponent(settlementId)}`,
+      `/api/squads/${encodeURIComponent(normalized)}/settlements/${encodeURIComponent(settlementId)}`,
       {
         method: 'PATCH',
         headers,
@@ -1215,9 +1280,243 @@ export const apiClient = {
     );
 
     if (data.encrypted) {
-      return decryptEnvelope(data.encrypted, partyKey);
+      return decryptEnvelope(data.encrypted, squadKey);
     }
     return data.state!;
+  },
+
+  async createBringItem(
+    code: string,
+    body: {
+      name: string;
+      quantity?: string;
+      note?: string;
+      status?: BringItemStatus;
+      claimedByMemberId?: string | null;
+      createdByMemberId: string;
+    },
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<BringItem> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) return mockStore.createBringItem(normalized, body);
+
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const itemId = generateClientId('brg');
+    const status: BringItemStatus = body.status ?? (body.claimedByMemberId ? 'claimed' : 'unclaimed');
+    const payloadObj: DecryptedBringItemPayload = {
+      name: body.name.trim(),
+      quantity: (body.quantity ?? '').trim(),
+      note: (body.note ?? '').trim(),
+      claimedByMemberId: body.claimedByMemberId ?? null,
+      createdByMemberId: body.createdByMemberId,
+    };
+    const enc = await encryptJson(squadKey, payloadObj, buildAad(normalized, 'bring', itemId));
+    const headers = buildIdentityHeaders(
+      authSession ?? getSavedHostSession(),
+      resolvePasscodeHeader(normalized, passcode),
+      true,
+    );
+    const data = await apiFetch<{ encryptedBringItem: EncryptedBringItemWire }>(
+      `/api/squads/${encodeURIComponent(normalized)}/bring`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          itemId,
+          status,
+          itemPayload: enc.payload,
+          itemIv: enc.iv,
+        }),
+      },
+    );
+    const wire = data.encryptedBringItem;
+    return {
+      itemId: wire.itemId,
+      name: payloadObj.name,
+      quantity: payloadObj.quantity,
+      note: payloadObj.note,
+      status: wire.status,
+      claimedByMemberId: payloadObj.claimedByMemberId,
+      createdByMemberId: payloadObj.createdByMemberId,
+      createdAt: wire.createdAt,
+      updatedAt: wire.updatedAt,
+    };
+  },
+
+  async updateBringItem(
+    code: string,
+    itemId: string,
+    patch: {
+      name?: string;
+      quantity?: string;
+      note?: string;
+      status?: BringItemStatus;
+      claimedByMemberId?: string | null;
+    },
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<BringItem> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) return mockStore.updateBringItem(normalized, itemId, patch);
+
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const current = await ensureCachedSquadState(
+      normalized,
+      passcode,
+      authSession ?? getSavedHostSession(),
+    );
+    const existing = (current.bringItems ?? []).find((b) => b.itemId === itemId);
+    if (!existing) {
+      throw new Error('Bring item not found');
+    }
+
+    const nextStatus = patch.status ?? existing.status;
+    const nextClaimedBy =
+      patch.claimedByMemberId !== undefined
+        ? patch.claimedByMemberId
+        : nextStatus === 'unclaimed'
+          ? null
+          : existing.claimedByMemberId;
+
+    const payloadObj: DecryptedBringItemPayload = {
+      name: (patch.name ?? existing.name).trim(),
+      quantity: (patch.quantity ?? existing.quantity).trim(),
+      note: (patch.note ?? existing.note).trim(),
+      claimedByMemberId: nextClaimedBy,
+      createdByMemberId: existing.createdByMemberId,
+    };
+
+    const enc = await encryptJson(squadKey, payloadObj, buildAad(normalized, 'bring', itemId));
+    const headers = buildIdentityHeaders(
+      authSession ?? getSavedHostSession(),
+      resolvePasscodeHeader(normalized, passcode),
+      true,
+    );
+    const data = await apiFetch<{ updatedAt?: string }>(
+      `/api/squads/${encodeURIComponent(normalized)}/bring/${encodeURIComponent(itemId)}`,
+      {
+        method: 'PATCH',
+        headers,
+        body: JSON.stringify({
+          status: nextStatus,
+          itemPayload: enc.payload,
+          itemIv: enc.iv,
+        }),
+      },
+    );
+
+    return {
+      ...existing,
+      ...payloadObj,
+      status: nextStatus,
+      updatedAt: data.updatedAt ?? new Date().toISOString(),
+    };
+  },
+
+  async deleteBringItem(
+    code: string,
+    itemId: string,
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<void> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) {
+      mockStore.deleteBringItem(normalized, itemId);
+      return;
+    }
+
+    const headers = buildIdentityHeaders(
+      authSession ?? getSavedHostSession(),
+      resolvePasscodeHeader(normalized, passcode),
+      false,
+    );
+    await apiFetch(
+      `/api/squads/${encodeURIComponent(normalized)}/bring/${encodeURIComponent(itemId)}`,
+      {
+        method: 'DELETE',
+        headers,
+      },
+    );
+  },
+
+  async createPoolDeposit(
+    code: string,
+    body: {
+      treasurerMemberId: string;
+      perPersonBaseMinor: number;
+      contributorMemberIds: string[];
+      note?: string;
+      createdByMemberId: string;
+    },
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<PoolDeposit> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) return mockStore.createPoolDeposit(normalized, body);
+
+    const squadKey = await requireSquadCryptoKey(normalized);
+    const depositId = generateClientId('pol');
+    const payloadObj: DecryptedPoolDepositPayload = {
+      treasurerMemberId: body.treasurerMemberId,
+      perPersonBaseMinor: body.perPersonBaseMinor,
+      contributorMemberIds: Array.from(new Set(body.contributorMemberIds.filter(Boolean))),
+      note: (body.note ?? '').trim(),
+      createdByMemberId: body.createdByMemberId,
+    };
+
+    const enc = await encryptJson(squadKey, payloadObj, buildAad(normalized, 'pool', depositId));
+    const headers = buildIdentityHeaders(
+      authSession ?? getSavedHostSession(),
+      resolvePasscodeHeader(normalized, passcode),
+      true,
+    );
+    const data = await apiFetch<{ encryptedPoolDeposit: EncryptedPoolDepositWire }>(
+      `/api/squads/${encodeURIComponent(normalized)}/pool`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          depositId,
+          depositPayload: enc.payload,
+          depositIv: enc.iv,
+        }),
+      },
+    );
+    const wire = data.encryptedPoolDeposit;
+    return {
+      depositId: wire.depositId,
+      ...payloadObj,
+      createdAt: wire.createdAt,
+      updatedAt: wire.updatedAt,
+      isDeleted: wire.isDeleted,
+    };
+  },
+
+  async deletePoolDeposit(
+    code: string,
+    depositId: string,
+    passcode?: string,
+    authSession?: HostAuthSession | null,
+  ): Promise<void> {
+    const normalized = code.trim().toUpperCase();
+    if (IS_MOCK_MODE) {
+      mockStore.deletePoolDeposit(normalized, depositId);
+      return;
+    }
+
+    const headers = buildIdentityHeaders(
+      authSession ?? getSavedHostSession(),
+      resolvePasscodeHeader(normalized, passcode),
+      false,
+    );
+    await apiFetch(
+      `/api/squads/${encodeURIComponent(normalized)}/pool/${encodeURIComponent(depositId)}`,
+      {
+        method: 'DELETE',
+        headers,
+      },
+    );
   },
 
   demoSignIn(): HostAuthSession {

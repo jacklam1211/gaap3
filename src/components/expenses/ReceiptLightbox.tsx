@@ -4,13 +4,13 @@ import { useI18n } from '@/i18n';
 import { apiClient } from '@/services/apiClient';
 
 interface ReceiptLightboxProps {
-  partyCode: string;
+  squadCode: string;
   receiptId: string;
   passcode?: string;
   onClose: () => void;
 }
 
-export function ReceiptLightbox({ partyCode, receiptId, passcode, onClose }: ReceiptLightboxProps) {
+export function ReceiptLightbox({ squadCode, receiptId, passcode, onClose }: ReceiptLightboxProps) {
   const { t } = useI18n();
   const [imgUrl, setImgUrl] = useState('');
   const [error, setError] = useState('');
@@ -18,7 +18,7 @@ export function ReceiptLightbox({ partyCode, receiptId, passcode, onClose }: Rec
   useEffect(() => {
     let revokedUrl = '';
     apiClient
-      .fetchReceiptUrl(partyCode, receiptId, passcode)
+      .fetchReceiptUrl(squadCode, receiptId, passcode)
       .then((url) => {
         revokedUrl = url;
         setImgUrl(url);
@@ -30,7 +30,7 @@ export function ReceiptLightbox({ partyCode, receiptId, passcode, onClose }: Rec
         URL.revokeObjectURL(revokedUrl);
       }
     };
-  }, [partyCode, receiptId, passcode]);
+  }, [squadCode, receiptId, passcode]);
 
   return (
     <div

@@ -2,7 +2,7 @@
 
 Zero-dollar ($0/month) group gathering planner & expense splitter built with **React + Vite + TypeScript + Tailwind CSS**, **Cloudflare Pages Functions**, and **Cloudflare D1 (SQLite)**.
 
-See [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) for the domain math, schema concepts, and UX specification.
+See [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) for the domain math and UX specification, and [docs/E2EE_ARCHITECTURE.md](./docs/E2EE_ARCHITECTURE.md) for the Zero-Knowledge E2EE architecture, diagrams, and cryptographic spec.
 
 ## Key Features
 - **Part 1 — Find a Suitable Date**:
@@ -10,16 +10,16 @@ See [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) for the domain math
   - Continuous date-range heatmap ranking overlapping spans by **headcount** AND **consecutive day count** (optional target duration `K` or flexible ranges).
   - Skip directly to expenses if dates are already confirmed.
 - **Part 2 — Log Expenses**:
-  - Multi-currency expense logging with auto-fetched + manually editable FX rates converted into the party's base currency.
+  - Multi-currency expense logging with auto-fetched + manually editable FX rates converted into the squad's base currency.
   - Equal split with per-expense participant toggles.
   - Optional receipt photos compressed client-side (`<= 130 KB`) and stored in Cloudflare D1 (`receipts` table).
 - **Part 3 — Settle Up**:
   - **Simplified debt (minimum transfers)** by default, with a toggle for **direct pairwise breakdown**.
   - Interactive `Pending -> Paid -> Confirmed` checklist + one-tap WhatsApp/Telegram summary in **English** or **Traditional Chinese (`繁體中文`)**.
 - **Zero-Knowledge E2EE & Frictionless Joining**:
-  - All human-readable party data (titles, names, dates, expenses, receipts, settlements) is encrypted client-side with **AES-256-GCM + AAD**; the encryption key stays in the invite link fragment (`#k=...`) and browser `localStorage`, never sent to the server.
-  - When a party passcode is set, **PBKDF2-SHA256 + HKDF** derives an auth verifier and wraps the party key so members can recover access from any device using just the party code and passcode.
-  - Host signs in with Google (`openid`, `email`, `profile`) to manage party settings, lock expenses, or delete the party; joiners need **no Google login**.
+  - All human-readable squad data (titles, names, dates, expenses, receipts, settlements) is encrypted client-side with **AES-256-GCM + AAD**; the encryption key stays in the invite link fragment (`#k=...`) and browser `localStorage`, never sent to the server.
+  - When a squad passcode is set, **PBKDF2-SHA256 + HKDF** derives an auth verifier and wraps the squad key so members can recover access from any device using just the squad code and passcode.
+  - Host signs in with Google (`openid`, `email`, `profile`) to manage squad settings, lock expenses, or delete the squad; joiners need **no Google login**.
 
 ---
 

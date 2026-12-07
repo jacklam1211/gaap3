@@ -1,4 +1,72 @@
-import type { ComputedTransfer, Expense, Member, MemberBalance } from './types';
+import { POOL_PAYER_ID, type ComputedTransfer, type Expense, type Member, type MemberBalance, type PoolDeposit } from './types';
+
+export interface PoolSummary {
+  totalCollectedMinor: number;
+  totalSpentMinor: number;
+  remainingMinor: number;
+  treasurerBalancesMinor: Record<string, number>;
+  primaryTreasurerMemberId: string | null;
+}
+
+function resolvePrimaryTreasurerId(
+  members: Member[],
+  expenses: Expense[],
+  poolDeposits: PoolDeposit[],
+): string | null {
+  const activeDeposits = poolDeposits.filter(
+    (d) => !d.isDeleted && d.perPersonBaseMinor > 0 && d.contributorMemberIds.length > 0,
+  );
+  if (activeDeposits.length > 0) {
+    return activeDeposits[activeDeposits.length - 1].treasurerMemberId;
+  }
+  const poolExpense = expenses.find(
+    (e) => !e.isDeleted && e.baseAmountMinor > 0 && e.paidByMemberId === POOL_PAYER_ID,
+  );
+  if (poolExpense?.createdByMemberId) {
+    return poolExpense.createdByMemberId;
+  }
+  return members.find((m) => m.isActive)?.memberId ?? members[0]?.memberId ?? null;
+}
+
+export function computePoolSummary(
+  poolDeposits: PoolDeposit[] = [],
+  expenses: Expense[] = [],
+  members: Member[] = [],
+): PoolSummary {
+  const treasurerBalancesMinor: Record<string, number> = {};
+  let totalCollectedMinor = 0;
+  let totalSpentMinor = 0;
+
+  for (const d of poolDeposits) {
+    if (d.isDeleted || d.perPersonBaseMinor <= 0) continue;
+    const uniqueContributors = Array.from(new Set(d.contributorMemberIds.filter(Boolean)));
+    if (uniqueContributors.length === 0) continue;
+    const collected = d.perPersonBaseMinor * uniqueContributors.length;
+    totalCollectedMinor += collected;
+    treasurerBalancesMinor[d.treasurerMemberId] =
+      (treasurerBalancesMinor[d.treasurerMemberId] ?? 0) + collected;
+  }
+
+  const primaryTreasurerMemberId = resolvePrimaryTreasurerId(members, expenses, poolDeposits);
+
+  for (const exp of expenses) {
+    if (exp.isDeleted || exp.baseAmountMinor <= 0) continue;
+    if (exp.paidByMemberId !== POOL_PAYER_ID) continue;
+    totalSpentMinor += exp.baseAmountMinor;
+    if (primaryTreasurerMemberId) {
+      treasurerBalancesMinor[primaryTreasurerMemberId] =
+        (treasurerBalancesMinor[primaryTreasurerMemberId] ?? 0) - exp.baseAmountMinor;
+    }
+  }
+
+  return {
+    totalCollectedMinor,
+    totalSpentMinor,
+    remainingMinor: totalCollectedMinor - totalSpentMinor,
+    treasurerBalancesMinor,
+    primaryTreasurerMemberId,
+  };
+}
 
 /**
  * Splits `baseAmountMinor` across `splitMemberIds` in integer minor units.
@@ -34,16 +102,21 @@ export function splitExpenseMinor(
 }
 
 /**
- * Computes total paid, total fair share, and net balance per member.
- * Includes any member referenced in active members OR non-deleted expenses.
+ * Computes total paid, total fair share, pool held, and net balance per member.
+ * Includes any member referenced in active members, non-deleted expenses, or pool deposits.
+ * Never emits POOL_PAYER_ID as a member row.
  */
-export function computeMemberBalances(members: Member[], expenses: Expense[]): MemberBalance[] {
-  const balanceMap = new Map<string, { paid: number; share: number }>();
+export function computeMemberBalances(
+  members: Member[],
+  expenses: Expense[],
+  poolDeposits: PoolDeposit[] = [],
+): MemberBalance[] {
+  const balanceMap = new Map<string, { paid: number; share: number; poolHeld: number }>();
 
   const ensure = (memberId: string) => {
     let entry = balanceMap.get(memberId);
     if (!entry) {
-      entry = { paid: 0, share: 0 };
+      entry = { paid: 0, share: 0, poolHeld: 0 };
       balanceMap.set(memberId, entry);
     }
     return entry;
@@ -55,23 +128,46 @@ export function computeMemberBalances(members: Member[], expenses: Expense[]): M
     }
   }
 
+  for (const d of poolDeposits) {
+    if (d.isDeleted || d.perPersonBaseMinor <= 0) continue;
+    const uniqueContributors = Array.from(new Set(d.contributorMemberIds.filter(Boolean)));
+    if (uniqueContributors.length === 0) continue;
+
+    for (const contributorId of uniqueContributors) {
+      ensure(contributorId).paid += d.perPersonBaseMinor;
+    }
+    ensure(d.treasurerMemberId).poolHeld += d.perPersonBaseMinor * uniqueContributors.length;
+  }
+
+  const primaryTreasurerId = resolvePrimaryTreasurerId(members, expenses, poolDeposits);
+
   for (const exp of expenses) {
     if (exp.isDeleted || exp.baseAmountMinor <= 0) continue;
-    const validSplitIds = exp.splitMemberIds.filter(Boolean);
+    const validSplitIds = exp.splitMemberIds.filter((id) => Boolean(id) && id !== POOL_PAYER_ID);
     if (validSplitIds.length === 0) continue;
 
-    ensure(exp.paidByMemberId).paid += exp.baseAmountMinor;
-    const shares = splitExpenseMinor(exp.baseAmountMinor, validSplitIds, exp.paidByMemberId);
-    for (const [memberId, shareMinor] of Object.entries(shares)) {
-      ensure(memberId).share += shareMinor;
+    if (exp.paidByMemberId === POOL_PAYER_ID) {
+      if (!primaryTreasurerId) continue;
+      ensure(primaryTreasurerId).poolHeld -= exp.baseAmountMinor;
+      const shares = splitExpenseMinor(exp.baseAmountMinor, validSplitIds, primaryTreasurerId);
+      for (const [memberId, shareMinor] of Object.entries(shares)) {
+        ensure(memberId).share += shareMinor;
+      }
+    } else {
+      ensure(exp.paidByMemberId).paid += exp.baseAmountMinor;
+      const shares = splitExpenseMinor(exp.baseAmountMinor, validSplitIds, exp.paidByMemberId);
+      for (const [memberId, shareMinor] of Object.entries(shares)) {
+        ensure(memberId).share += shareMinor;
+      }
     }
   }
 
-  return Array.from(balanceMap.entries()).map(([memberId, { paid, share }]) => ({
+  return Array.from(balanceMap.entries()).map(([memberId, { paid, share, poolHeld }]) => ({
     memberId,
     totalPaidMinor: paid,
     totalShareMinor: share,
-    netMinor: paid - share,
+    ...(poolHeld !== 0 ? { poolHeldMinor: poolHeld } : {}),
+    netMinor: paid - share - poolHeld,
   }));
 }
 
@@ -82,8 +178,9 @@ export function computeMemberBalances(members: Member[], expenses: Expense[]): M
 export function computeSimplifiedTransfers(
   members: Member[],
   expenses: Expense[],
+  poolDeposits: PoolDeposit[] = [],
 ): ComputedTransfer[] {
-  const balances = computeMemberBalances(members, expenses);
+  const balances = computeMemberBalances(members, expenses, poolDeposits);
 
   interface Bucket {
     memberId: string;
@@ -153,6 +250,7 @@ export function computeSimplifiedTransfers(
 export function computePairwiseTransfers(
   members: Member[],
   expenses: Expense[],
+  poolDeposits: PoolDeposit[] = [],
 ): ComputedTransfer[] {
   const activeIds = members.map((m) => m.memberId);
   const direct = new Map<string, number>(); // key: `${from}::${to}`
@@ -163,12 +261,37 @@ export function computePairwiseTransfers(
     direct.set(key, (direct.get(key) ?? 0) + amount);
   };
 
+  const activeDeposits = poolDeposits.filter((d) => !d.isDeleted && d.perPersonBaseMinor > 0);
+  for (const d of activeDeposits) {
+    const uniqueContributors = Array.from(new Set(d.contributorMemberIds.filter(Boolean)));
+    for (const contributorId of uniqueContributors) {
+      if (contributorId !== d.treasurerMemberId) {
+        addObligation(d.treasurerMemberId, contributorId, d.perPersonBaseMinor);
+      }
+    }
+  }
+
+  const primaryTreasurerId = resolvePrimaryTreasurerId(members, expenses, poolDeposits);
+
   for (const exp of expenses) {
     if (exp.isDeleted || exp.baseAmountMinor <= 0) continue;
-    const shares = splitExpenseMinor(exp.baseAmountMinor, exp.splitMemberIds, exp.paidByMemberId);
-    for (const [memberId, shareMinor] of Object.entries(shares)) {
-      if (memberId !== exp.paidByMemberId) {
-        addObligation(memberId, exp.paidByMemberId, shareMinor);
+    const validSplitIds = exp.splitMemberIds.filter((id) => Boolean(id) && id !== POOL_PAYER_ID);
+    if (validSplitIds.length === 0) continue;
+
+    if (exp.paidByMemberId === POOL_PAYER_ID) {
+      if (!primaryTreasurerId) continue;
+      const shares = splitExpenseMinor(exp.baseAmountMinor, validSplitIds, primaryTreasurerId);
+      for (const [memberId, shareMinor] of Object.entries(shares)) {
+        if (memberId !== primaryTreasurerId) {
+          addObligation(memberId, primaryTreasurerId, shareMinor);
+        }
+      }
+    } else {
+      const shares = splitExpenseMinor(exp.baseAmountMinor, validSplitIds, exp.paidByMemberId);
+      for (const [memberId, shareMinor] of Object.entries(shares)) {
+        if (memberId !== exp.paidByMemberId) {
+          addObligation(memberId, exp.paidByMemberId, shareMinor);
+        }
       }
     }
   }
@@ -178,9 +301,15 @@ export function computePairwiseTransfers(
       ...activeIds,
       ...expenses
         .filter((e) => !e.isDeleted)
-        .flatMap((e) => [e.paidByMemberId, ...e.splitMemberIds]),
+        .flatMap((e) => [
+          ...(e.paidByMemberId !== POOL_PAYER_ID ? [e.paidByMemberId] : []),
+          ...e.splitMemberIds.filter((id) => id !== POOL_PAYER_ID),
+        ]),
+      ...activeDeposits.flatMap((d) => [d.treasurerMemberId, ...d.contributorMemberIds]),
     ]),
-  ).sort();
+  )
+    .filter((id) => Boolean(id) && id !== POOL_PAYER_ID)
+    .sort();
 
   const transfers: ComputedTransfer[] = [];
   for (let i = 0; i < allMemberIds.length; i++) {

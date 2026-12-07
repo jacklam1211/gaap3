@@ -4,83 +4,94 @@ import {
   decryptJson,
   derivePasscodeKeys,
   encryptJson,
-  generatePartyKey,
+  generateSquadKey,
   generatePasscodeSalt,
-  wrapPartyKey,
+  wrapSquadKey,
 } from '../../../../shared/e2ee';
-import type { Expense, Member, PartyConfig, SettlementRecord } from '../../../../shared/types';
+import type { Expense, Member, SquadConfig, SettlementRecord } from '../../../../shared/types';
 import { hashPasscode } from '../crypto';
 import {
   addEncryptedMemberInDb,
   addMemberInDb,
+  createEncryptedBringItemInDb,
   createEncryptedExpenseInDb,
-  createEncryptedPartyInDb,
+  createEncryptedSquadInDb,
+  createEncryptedPoolDepositInDb,
   createExpenseInDb,
-  createPartyInDb,
+  createSquadInDb,
   deactivateMemberInDb,
-  deletePartyInDb,
+  deleteBringItemInDb,
+  deleteSquadInDb,
+  getBringItemInDb,
   getExpenseInDb,
-  getPartyByCode,
+  getSquadByCode,
+  getPoolDepositInDb,
   getReceiptById,
   getSettlementInDb,
   hydrateExpenseRow,
   hydrateSettlementRow,
-  listHostParties,
-  loadEncryptedPartyEnvelope,
-  loadPartyState,
-  partyCodeExists,
+  listHostSquads,
+  loadEncryptedSquadEnvelope,
+  loadSquadState,
+  squadCodeExists,
   replaceEncryptedSettlementsAndLockInDb,
   replaceSettlementsAndLockInDb,
-  requirePartyAccess,
+  requireSquadAccess,
   softDeleteExpenseInDb,
+  softDeletePoolDepositInDb,
+  updateEncryptedBringItemInDb,
   updateEncryptedSettlementInDb,
   updateSettlementInDb,
   upsertEncryptedAvailabilityInDb,
   upsertAvailabilityInDb,
   type AvailabilityDbRow,
+  type BringItemDbRow,
   type ExpenseDbRow,
   type MemberDbRow,
-  type PartyDbRow,
+  type SquadDbRow,
+  type PoolDepositDbRow,
   type ReceiptDbRow,
   type SettlementDbRow,
 } from '../db';
 import type { Env } from '../types';
 
 function createMockD1Database(): D1Database {
-  const parties = new Map<string, PartyDbRow>();
+  const squads = new Map<string, SquadDbRow>();
   const members: MemberDbRow[] = [];
   const availability: AvailabilityDbRow[] = [];
   const expenses: ExpenseDbRow[] = [];
   const receipts: ReceiptDbRow[] = [];
   const settlements: SettlementDbRow[] = [];
+  const bringItems: BringItemDbRow[] = [];
+  const poolDeposits: PoolDepositDbRow[] = [];
 
   const execute = (sqlRaw: string, args: unknown[]): { results: unknown[]; changes: number } => {
     const sql = sqlRaw.replace(/\s+/g, ' ').trim();
 
-    if (sql.startsWith('SELECT * FROM parties WHERE party_code = ? AND is_deleted = 0')) {
-      const row = parties.get(String(args[0]));
+    if (sql.startsWith('SELECT * FROM squads WHERE squad_code = ? AND is_deleted = 0')) {
+      const row = squads.get(String(args[0]));
       return { results: row && row.is_deleted === 0 ? [row] : [], changes: 0 };
     }
-    if (sql.startsWith('SELECT 1 AS found FROM parties WHERE party_code = ?')) {
-      return { results: parties.has(String(args[0])) ? [{ found: 1 }] : [], changes: 0 };
+    if (sql.startsWith('SELECT 1 AS found FROM squads WHERE squad_code = ?')) {
+      return { results: squads.has(String(args[0])) ? [{ found: 1 }] : [], changes: 0 };
     }
-    if (sql.startsWith('SELECT * FROM parties WHERE host_sub = ? AND is_deleted = 0')) {
+    if (sql.startsWith('SELECT * FROM squads WHERE host_sub = ? AND is_deleted = 0')) {
       const hostSub = String(args[0]);
-      const matched = Array.from(parties.values())
+      const matched = Array.from(squads.values())
         .filter((p) => p.host_sub === hostSub && p.is_deleted === 0)
         .sort((a, b) => b.updated_at.localeCompare(a.updated_at));
       return { results: matched, changes: 0 };
     }
-    if (sql.startsWith('INSERT INTO parties')) {
+    if (sql.startsWith('INSERT INTO squads')) {
       const isEncrypted = args.length >= 10;
-      const row: PartyDbRow = isEncrypted
+      const row: SquadDbRow = isEncrypted
         ? {
-            party_code: String(args[0]),
+            squad_code: String(args[0]),
             host_sub: String(args[1]),
-            status: args[2] as PartyDbRow['status'],
+            status: args[2] as SquadDbRow['status'],
             passcode_hash: String(args[3]),
             passcode_salt: String(args[4]),
-            wrapped_party_key: String(args[5]),
+            wrapped_squad_key: String(args[5]),
             encryption_version: 1,
             member_count: 1,
             config_payload: String(args[6]),
@@ -91,12 +102,12 @@ function createMockD1Database(): D1Database {
             is_deleted: 0,
           }
         : {
-            party_code: String(args[0]),
+            squad_code: String(args[0]),
             host_sub: String(args[1]),
-            status: args[2] as PartyDbRow['status'],
+            status: args[2] as SquadDbRow['status'],
             passcode_hash: String(args[3]),
             passcode_salt: '',
-            wrapped_party_key: '',
+            wrapped_squad_key: '',
             encryption_version: 0,
             member_count: 1,
             config_payload: String(args[4]),
@@ -106,67 +117,67 @@ function createMockD1Database(): D1Database {
             expires_at: '',
             is_deleted: 0,
           };
-      parties.set(row.party_code, row);
+      squads.set(row.squad_code, row);
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('UPDATE parties SET member_count = ?, updated_at = ?')) {
-      const row = parties.get(String(args[2]));
+    if (sql.startsWith('UPDATE squads SET member_count = ?, updated_at = ?')) {
+      const row = squads.get(String(args[2]));
       if (row) {
         row.member_count = Number(args[0]);
         row.updated_at = String(args[1]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('UPDATE parties SET status = ?, config_payload = ?, config_iv = ?,')) {
-      const row = parties.get(String(args[4]));
+    if (sql.startsWith('UPDATE squads SET status = ?, config_payload = ?, config_iv = ?,')) {
+      const row = squads.get(String(args[4]));
       if (row) {
-        row.status = args[0] as PartyDbRow['status'];
+        row.status = args[0] as SquadDbRow['status'];
         row.config_payload = String(args[1]);
         row.config_iv = String(args[2]);
         row.updated_at = String(args[3]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('UPDATE parties SET status = ?, config_payload = ?, config_iv =')) {
-      const row = parties.get(String(args[3]));
+    if (sql.startsWith('UPDATE squads SET status = ?, config_payload = ?, config_iv =')) {
+      const row = squads.get(String(args[3]));
       if (row) {
-        row.status = args[0] as PartyDbRow['status'];
+        row.status = args[0] as SquadDbRow['status'];
         row.config_payload = String(args[1]);
         row.updated_at = String(args[2]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('UPDATE parties SET status = ?, config_payload = ?, updated_at = ?')) {
-      const row = parties.get(String(args[3]));
+    if (sql.startsWith('UPDATE squads SET status = ?, config_payload = ?, updated_at = ?')) {
+      const row = squads.get(String(args[3]));
       if (row) {
-        row.status = args[0] as PartyDbRow['status'];
+        row.status = args[0] as SquadDbRow['status'];
         row.config_payload = String(args[1]);
         row.updated_at = String(args[2]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('UPDATE parties SET status = ?, updated_at = ?')) {
-      const row = parties.get(String(args[2]));
+    if (sql.startsWith('UPDATE squads SET status = ?, updated_at = ?')) {
+      const row = squads.get(String(args[2]));
       if (row) {
-        row.status = args[0] as PartyDbRow['status'];
+        row.status = args[0] as SquadDbRow['status'];
         row.updated_at = String(args[1]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('UPDATE parties SET updated_at = ?')) {
-      const row = parties.get(String(args[1]));
+    if (sql.startsWith('UPDATE squads SET updated_at = ?')) {
+      const row = squads.get(String(args[1]));
       if (row) row.updated_at = String(args[0]);
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('DELETE FROM parties WHERE party_code = ?')) {
-      const existed = parties.delete(String(args[0]));
+    if (sql.startsWith('DELETE FROM squads WHERE squad_code = ?')) {
+      const existed = squads.delete(String(args[0]));
       return { results: [], changes: existed ? 1 : 0 };
     }
 
     if (sql.startsWith('INSERT INTO members') && sql.includes("'google'")) {
       const isEncrypted = args.length >= 6;
       members.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         member_id: String(args[1]),
         is_host: 1,
         is_active: 1,
@@ -180,7 +191,7 @@ function createMockD1Database(): D1Database {
     }
     if (sql.startsWith('INSERT INTO members') && sql.includes('VALUES (?, ?, 0, 1,')) {
       members.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         member_id: String(args[1]),
         is_host: 0,
         is_active: 1,
@@ -194,7 +205,7 @@ function createMockD1Database(): D1Database {
     }
     if (sql.startsWith('INSERT INTO members')) {
       members.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         member_id: String(args[1]),
         is_host: Number(args[2]),
         is_active: Number(args[3]),
@@ -206,27 +217,27 @@ function createMockD1Database(): D1Database {
       });
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('SELECT * FROM members WHERE party_code = ?')) {
+    if (sql.startsWith('SELECT * FROM members WHERE squad_code = ?')) {
       const code = String(args[0]);
       return {
         results: members
-          .filter((m) => m.party_code === code)
+          .filter((m) => m.squad_code === code)
           .sort((a, b) => a.joined_at.localeCompare(b.joined_at)),
         changes: 0,
       };
     }
     if (sql.startsWith('UPDATE members SET is_active = 0')) {
       const row = members.find(
-        (m) => m.party_code === String(args[0]) && m.member_id === String(args[1]),
+        (m) => m.squad_code === String(args[0]) && m.member_id === String(args[1]),
       );
       if (row) row.is_active = 0;
       return { results: [], changes: row ? 1 : 0 };
     }
-    if (sql.startsWith('DELETE FROM members WHERE party_code = ?')) {
+    if (sql.startsWith('DELETE FROM members WHERE squad_code = ?')) {
       const code = String(args[0]);
       let removed = 0;
       for (let i = members.length - 1; i >= 0; i--) {
-        if (members[i].party_code === code) {
+        if (members[i].squad_code === code) {
           members.splice(i, 1);
           removed++;
         }
@@ -241,14 +252,14 @@ function createMockD1Database(): D1Database {
       const datesPayload = String(args[2]);
       const datesIv = isEncrypted ? String(args[3]) : '';
       const updatedAt = String(isEncrypted ? args[4] : args[3]);
-      const existing = availability.find((a) => a.party_code === code && a.member_id === memberId);
+      const existing = availability.find((a) => a.squad_code === code && a.member_id === memberId);
       if (existing) {
         existing.dates_payload = datesPayload;
         existing.dates_iv = datesIv;
         existing.updated_at = updatedAt;
       } else {
         availability.push({
-          party_code: code,
+          squad_code: code,
           member_id: memberId,
           dates_payload: datesPayload,
           dates_iv: datesIv,
@@ -257,13 +268,13 @@ function createMockD1Database(): D1Database {
       }
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('SELECT * FROM availability WHERE party_code = ?')) {
-      return { results: availability.filter((a) => a.party_code === String(args[0])), changes: 0 };
+    if (sql.startsWith('SELECT * FROM availability WHERE squad_code = ?')) {
+      return { results: availability.filter((a) => a.squad_code === String(args[0])), changes: 0 };
     }
-    if (sql.startsWith('DELETE FROM availability WHERE party_code = ?')) {
+    if (sql.startsWith('DELETE FROM availability WHERE squad_code = ?')) {
       const code = String(args[0]);
       for (let i = availability.length - 1; i >= 0; i--) {
-        if (availability[i].party_code === code) availability.splice(i, 1);
+        if (availability[i].squad_code === code) availability.splice(i, 1);
       }
       return { results: [], changes: 0 };
     }
@@ -271,7 +282,7 @@ function createMockD1Database(): D1Database {
     if (sql.startsWith('INSERT INTO receipts')) {
       const isEncrypted = sql.includes("?, '', ?)");
       receipts.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         receipt_id: String(args[1]),
         expense_id: String(args[2]),
         mime_type: args[3] as ReceiptDbRow['mime_type'],
@@ -283,16 +294,16 @@ function createMockD1Database(): D1Database {
       });
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('SELECT * FROM receipts WHERE party_code = ? AND receipt_id = ?')) {
+    if (sql.startsWith('SELECT * FROM receipts WHERE squad_code = ? AND receipt_id = ?')) {
       const found = receipts.find(
-        (r) => r.party_code === String(args[0]) && r.receipt_id === String(args[1]),
+        (r) => r.squad_code === String(args[0]) && r.receipt_id === String(args[1]),
       );
       return { results: found ? [found] : [], changes: 0 };
     }
-    if (sql.startsWith('DELETE FROM receipts WHERE party_code = ?')) {
+    if (sql.startsWith('DELETE FROM receipts WHERE squad_code = ?')) {
       const code = String(args[0]);
       for (let i = receipts.length - 1; i >= 0; i--) {
-        if (receipts[i].party_code === code) receipts.splice(i, 1);
+        if (receipts[i].squad_code === code) receipts.splice(i, 1);
       }
       return { results: [], changes: 0 };
     }
@@ -300,7 +311,7 @@ function createMockD1Database(): D1Database {
     if (sql.startsWith('INSERT INTO expenses')) {
       const isEncrypted = args.length >= 8;
       expenses.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         expense_id: String(args[1]),
         receipt_id: String(args[2]),
         expense_payload: String(args[3]),
@@ -311,23 +322,23 @@ function createMockD1Database(): D1Database {
       });
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('SELECT * FROM expenses WHERE party_code = ? AND expense_id = ?')) {
+    if (sql.startsWith('SELECT * FROM expenses WHERE squad_code = ? AND expense_id = ?')) {
       const found = expenses.find(
-        (e) => e.party_code === String(args[0]) && e.expense_id === String(args[1]),
+        (e) => e.squad_code === String(args[0]) && e.expense_id === String(args[1]),
       );
       return { results: found ? [found] : [], changes: 0 };
     }
-    if (sql.startsWith('SELECT * FROM expenses WHERE party_code = ?')) {
+    if (sql.startsWith('SELECT * FROM expenses WHERE squad_code = ?')) {
       return {
         results: expenses
-          .filter((e) => e.party_code === String(args[0]))
+          .filter((e) => e.squad_code === String(args[0]))
           .sort((a, b) => a.created_at.localeCompare(b.created_at)),
         changes: 0,
       };
     }
     if (sql.startsWith('UPDATE expenses SET is_deleted = 1')) {
       const found = expenses.find(
-        (e) => e.party_code === String(args[1]) && e.expense_id === String(args[2]),
+        (e) => e.squad_code === String(args[1]) && e.expense_id === String(args[2]),
       );
       if (found) {
         found.is_deleted = 1;
@@ -335,25 +346,25 @@ function createMockD1Database(): D1Database {
       }
       return { results: [], changes: found ? 1 : 0 };
     }
-    if (sql.startsWith('DELETE FROM expenses WHERE party_code = ?')) {
+    if (sql.startsWith('DELETE FROM expenses WHERE squad_code = ?')) {
       const code = String(args[0]);
       for (let i = expenses.length - 1; i >= 0; i--) {
-        if (expenses[i].party_code === code) expenses.splice(i, 1);
+        if (expenses[i].squad_code === code) expenses.splice(i, 1);
       }
       return { results: [], changes: 0 };
     }
 
-    if (sql.startsWith('DELETE FROM settlements WHERE party_code = ?')) {
+    if (sql.startsWith('DELETE FROM settlements WHERE squad_code = ?')) {
       const code = String(args[0]);
       for (let i = settlements.length - 1; i >= 0; i--) {
-        if (settlements[i].party_code === code) settlements.splice(i, 1);
+        if (settlements[i].squad_code === code) settlements.splice(i, 1);
       }
       return { results: [], changes: 0 };
     }
     if (sql.startsWith('INSERT INTO settlements')) {
       const isEncrypted = args.length >= 7;
       settlements.push({
-        party_code: String(args[0]),
+        squad_code: String(args[0]),
         settlement_id: String(args[1]),
         sort_order: Number(args[2]),
         status: args[3] as SettlementDbRow['status'],
@@ -363,34 +374,34 @@ function createMockD1Database(): D1Database {
       });
       return { results: [], changes: 1 };
     }
-    if (sql.startsWith('SELECT * FROM settlements WHERE party_code = ? AND settlement_id = ?')) {
+    if (sql.startsWith('SELECT * FROM settlements WHERE squad_code = ? AND settlement_id = ?')) {
       const found = settlements.find(
-        (s) => s.party_code === String(args[0]) && s.settlement_id === String(args[1]),
+        (s) => s.squad_code === String(args[0]) && s.settlement_id === String(args[1]),
       );
       return { results: found ? [found] : [], changes: 0 };
     }
-    if (sql.startsWith('SELECT * FROM settlements WHERE party_code = ?')) {
+    if (sql.startsWith('SELECT * FROM settlements WHERE squad_code = ?')) {
       return {
         results: settlements
-          .filter((s) => s.party_code === String(args[0]))
+          .filter((s) => s.squad_code === String(args[0]))
           .sort((a, b) => a.sort_order - b.sort_order),
         changes: 0,
       };
     }
-    if (sql.startsWith('SELECT status FROM settlements WHERE party_code = ?')) {
+    if (sql.startsWith('SELECT status FROM settlements WHERE squad_code = ?')) {
       return {
         results: settlements
-          .filter((s) => s.party_code === String(args[0]))
+          .filter((s) => s.squad_code === String(args[0]))
           .map((s) => ({ status: s.status })),
         changes: 0,
       };
     }
     if (sql.startsWith('UPDATE settlements SET status = ?')) {
       const isEncrypted = args.length >= 6;
-      const partyCodeArg = String(isEncrypted ? args[4] : args[3]);
+      const squadCodeArg = String(isEncrypted ? args[4] : args[3]);
       const settlementIdArg = String(isEncrypted ? args[5] : args[4]);
       const found = settlements.find(
-        (s) => s.party_code === partyCodeArg && s.settlement_id === settlementIdArg,
+        (s) => s.squad_code === squadCodeArg && s.settlement_id === settlementIdArg,
       );
       if (found) {
         found.status = args[0] as SettlementDbRow['status'];
@@ -403,6 +414,106 @@ function createMockD1Database(): D1Database {
         }
       }
       return { results: [], changes: found ? 1 : 0 };
+    }
+
+    if (sql.startsWith('INSERT INTO bring_items')) {
+      bringItems.push({
+        squad_code: String(args[0]),
+        item_id: String(args[1]),
+        status: args[2] as BringItemDbRow['status'],
+        item_payload: String(args[3]),
+        item_iv: String(args[4]),
+        created_at: String(args[5]),
+        updated_at: String(args[6]),
+      });
+      return { results: [], changes: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM bring_items WHERE squad_code = ? AND item_id = ?')) {
+      const found = bringItems.find(
+        (b) => b.squad_code === String(args[0]) && b.item_id === String(args[1]),
+      );
+      return { results: found ? [found] : [], changes: 0 };
+    }
+    if (sql.startsWith('SELECT * FROM bring_items WHERE squad_code = ?')) {
+      return {
+        results: bringItems
+          .filter((b) => b.squad_code === String(args[0]))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at)),
+        changes: 0,
+      };
+    }
+    if (sql.startsWith('UPDATE bring_items SET status = ?')) {
+      const found = bringItems.find(
+        (b) => b.squad_code === String(args[4]) && b.item_id === String(args[5]),
+      );
+      if (found) {
+        found.status = args[0] as BringItemDbRow['status'];
+        found.item_payload = String(args[1]);
+        found.item_iv = String(args[2]);
+        found.updated_at = String(args[3]);
+      }
+      return { results: [], changes: found ? 1 : 0 };
+    }
+    if (sql.startsWith('DELETE FROM bring_items WHERE squad_code = ? AND item_id = ?')) {
+      let removed = 0;
+      for (let i = bringItems.length - 1; i >= 0; i--) {
+        if (bringItems[i].squad_code === String(args[0]) && bringItems[i].item_id === String(args[1])) {
+          bringItems.splice(i, 1);
+          removed++;
+        }
+      }
+      return { results: [], changes: removed };
+    }
+    if (sql.startsWith('DELETE FROM bring_items WHERE squad_code = ?')) {
+      const code = String(args[0]);
+      for (let i = bringItems.length - 1; i >= 0; i--) {
+        if (bringItems[i].squad_code === code) bringItems.splice(i, 1);
+      }
+      return { results: [], changes: 0 };
+    }
+
+    if (sql.startsWith('INSERT INTO pool_deposits')) {
+      poolDeposits.push({
+        squad_code: String(args[0]),
+        deposit_id: String(args[1]),
+        deposit_payload: String(args[2]),
+        deposit_iv: String(args[3]),
+        is_deleted: 0,
+        created_at: String(args[4]),
+        updated_at: String(args[5]),
+      });
+      return { results: [], changes: 1 };
+    }
+    if (sql.startsWith('SELECT * FROM pool_deposits WHERE squad_code = ? AND deposit_id = ?')) {
+      const found = poolDeposits.find(
+        (d) => d.squad_code === String(args[0]) && d.deposit_id === String(args[1]),
+      );
+      return { results: found ? [found] : [], changes: 0 };
+    }
+    if (sql.startsWith('SELECT * FROM pool_deposits WHERE squad_code = ?')) {
+      return {
+        results: poolDeposits
+          .filter((d) => d.squad_code === String(args[0]))
+          .sort((a, b) => a.created_at.localeCompare(b.created_at)),
+        changes: 0,
+      };
+    }
+    if (sql.startsWith('UPDATE pool_deposits SET is_deleted = 1')) {
+      const found = poolDeposits.find(
+        (d) => d.squad_code === String(args[1]) && d.deposit_id === String(args[2]),
+      );
+      if (found) {
+        found.is_deleted = 1;
+        found.updated_at = String(args[0]);
+      }
+      return { results: [], changes: found ? 1 : 0 };
+    }
+    if (sql.startsWith('DELETE FROM pool_deposits WHERE squad_code = ?')) {
+      const code = String(args[0]);
+      for (let i = poolDeposits.length - 1; i >= 0; i--) {
+        if (poolDeposits[i].squad_code === code) poolDeposits.splice(i, 1);
+      }
+      return { results: [], changes: 0 };
     }
 
     throw new Error(`Unhandled SQL in mock D1: ${sql}`);
@@ -460,13 +571,13 @@ function makeEnv(): Env {
 }
 
 describe('D1 db helpers', () => {
-  it('creates a party, checks existence, lists host parties, and enforces passcode gate', async () => {
+  it('creates a squad, checks existence, lists host squads, and enforces passcode gate', async () => {
     const env = makeEnv();
     const now = '2026-12-01T10:00:00.000Z';
     const passcodeHash = await hashPasscode('secret88');
 
-    const config: PartyConfig = {
-      partyCode: 'TOKYO26',
+    const config: SquadConfig = {
+      squadCode: 'TOKYO26',
       title: 'Tokyo Trip',
       description: 'Year-end izakaya',
       hostSub: 'host_sub_1',
@@ -493,8 +604,8 @@ describe('D1 db helpers', () => {
       authMode: 'google',
     };
 
-    await createPartyInDb(env, {
-      partyCode: 'TOKYO26',
+    await createSquadInDb(env, {
+      squadCode: 'TOKYO26',
       hostSub: 'host_sub_1',
       status: 'planning',
       passcodeHash,
@@ -503,22 +614,22 @@ describe('D1 db helpers', () => {
       now,
     });
 
-    expect(await partyCodeExists(env, 'tokyo26')).toBe(true);
-    expect(await partyCodeExists(env, 'NOPE999')).toBe(false);
+    expect(await squadCodeExists(env, 'tokyo26')).toBe(true);
+    expect(await squadCodeExists(env, 'NOPE999')).toBe(false);
 
-    const fetched = await getPartyByCode(env, 'tokyo26');
-    expect(fetched?.party_code).toBe('TOKYO26');
+    const fetched = await getSquadByCode(env, 'tokyo26');
+    expect(fetched?.squad_code).toBe('TOKYO26');
 
-    const mine = await listHostParties(env, 'host_sub_1');
+    const mine = await listHostSquads(env, 'host_sub_1');
     expect(mine).toHaveLength(1);
     expect(mine[0]).toMatchObject({
-      partyCode: 'TOKYO26',
+      squadCode: 'TOKYO26',
       title: 'Tokyo Trip',
       hasPasscode: true,
       memberCount: 1,
     });
 
-    const denied = await requirePartyAccess(new Request('https://example.com/api/parties/TOKYO26'), env, 'TOKYO26');
+    const denied = await requireSquadAccess(new Request('https://example.com/api/squads/TOKYO26'), env, 'TOKYO26');
     expect('challenge' in denied).toBe(true);
     if ('challenge' in denied) {
       expect(denied.challenge.status).toBe(401);
@@ -527,22 +638,22 @@ describe('D1 db helpers', () => {
       expect(body.title).toBe('Tokyo Trip');
     }
 
-    const granted = await requirePartyAccess(
-      new Request('https://example.com/api/parties/TOKYO26', {
-        headers: { 'X-Party-Passcode': 'secret88' },
+    const granted = await requireSquadAccess(
+      new Request('https://example.com/api/squads/TOKYO26', {
+        headers: { 'X-Squad-Passcode': 'secret88' },
       }),
       env,
       'TOKYO26',
     );
-    expect('party' in granted).toBe(true);
+    expect('squad' in granted).toBe(true);
   });
 
   it('handles members, availability upsert, expenses with receipts, settlements auto-settle, and cascading delete', async () => {
     const env = makeEnv();
     const now = '2026-12-01T10:00:00.000Z';
 
-    const config: PartyConfig = {
-      partyCode: 'BBQ999',
+    const config: SquadConfig = {
+      squadCode: 'BBQ999',
       title: 'Rooftop BBQ',
       description: '',
       hostSub: 'host_sub_1',
@@ -569,8 +680,8 @@ describe('D1 db helpers', () => {
       authMode: 'google',
     };
 
-    const partyRow = await createPartyInDb(env, {
-      partyCode: 'BBQ999',
+    const squadRow = await createSquadInDb(env, {
+      squadCode: 'BBQ999',
       hostSub: 'host_sub_1',
       status: 'planning',
       passcodeHash: '',
@@ -589,7 +700,7 @@ describe('D1 db helpers', () => {
       authMode: 'guest',
     };
     await addMemberInDb(env, 'BBQ999', guestMember, 'guest', 'guest:bob_hash', 2, '2026-12-01T10:05:00.000Z');
-    expect((await getPartyByCode(env, 'BBQ999'))?.member_count).toBe(2);
+    expect((await getSquadByCode(env, 'BBQ999'))?.member_count).toBe(2);
 
     await upsertAvailabilityInDb(env, 'BBQ999', 'mem_b', ['2026-12-20'], '2026-12-01T10:06:00.000Z');
     await upsertAvailabilityInDb(env, 'BBQ999', 'mem_b', ['2026-12-20', '2026-12-21'], '2026-12-01T10:07:00.000Z');
@@ -624,7 +735,7 @@ describe('D1 db helpers', () => {
     expect(expRow).not.toBeNull();
     expect(hydrateExpenseRow(expRow!).item).toBe('Skewers');
 
-    const state = await loadPartyState(env, partyRow, 'guest:bob_hash');
+    const state = await loadSquadState(env, squadRow, 'guest:bob_hash');
     expect(state.currentMemberId).toBe('mem_b');
     expect(state.availability).toEqual([
       { memberId: 'mem_b', dates: ['2026-12-20', '2026-12-21'], updatedAt: '2026-12-01T10:07:00.000Z' },
@@ -653,28 +764,28 @@ describe('D1 db helpers', () => {
       '2026-12-01T11:00:00.000Z',
     );
 
-    const settlingParty = (await getPartyByCode(env, 'BBQ999'))!;
-    expect(settlingParty.status).toBe('settling');
+    const settlingSquad = (await getSquadByCode(env, 'BBQ999'))!;
+    expect(settlingSquad.status).toBe('settling');
 
     const stlRow = await getSettlementInDb(env, 'BBQ999', 'stl_1');
     expect(stlRow).not.toBeNull();
-    const updatedParty = await updateSettlementInDb(
+    const updatedSquad = await updateSettlementInDb(
       env,
-      settlingParty,
+      settlingSquad,
       { ...hydrateSettlementRow(stlRow!), status: 'confirmed', markedByMemberId: 'mem_a', markedAt: '2026-12-01T12:00:00.000Z' },
       '2026-12-01T12:00:00.000Z',
     );
-    expect(updatedParty.status).toBe('settled');
+    expect(updatedSquad.status).toBe('settled');
 
     await softDeleteExpenseInDb(env, 'BBQ999', 'exp_1', '2026-12-01T12:05:00.000Z');
     expect((await getExpenseInDb(env, 'BBQ999', 'exp_1'))?.is_deleted).toBe(1);
 
     await deactivateMemberInDb(env, 'BBQ999', 'mem_b', 1, '2026-12-01T12:10:00.000Z');
-    expect((await getPartyByCode(env, 'BBQ999'))?.member_count).toBe(1);
+    expect((await getSquadByCode(env, 'BBQ999'))?.member_count).toBe(1);
 
-    const deleted = await deletePartyInDb(env, 'BBQ999');
+    const deleted = await deleteSquadInDb(env, 'BBQ999');
     expect(deleted).toBe(true);
-    expect(await getPartyByCode(env, 'BBQ999')).toBeNull();
+    expect(await getSquadByCode(env, 'BBQ999')).toBeNull();
     expect(await getReceiptById(env, 'BBQ999', 'rcp_1')).toBeNull();
     expect(await getExpenseInDb(env, 'BBQ999', 'exp_1')).toBeNull();
     expect(await getSettlementInDb(env, 'BBQ999', 'stl_1')).toBeNull();
@@ -682,19 +793,19 @@ describe('D1 db helpers', () => {
 
   it('supports zero-knowledge E2EE (encryption_version = 1) end-to-end without leaking plaintext', async () => {
     const env = makeEnv();
-    const partyCode = 'E2EE88';
+    const squadCode = 'E2EE88';
     const now = '2026-12-05T10:00:00.000Z';
 
-    const { rawBase64Url: partyKeyRaw, key: partyKey } = await generatePartyKey();
+    const { rawBase64Url: squadKeyRaw, key: squadKey } = await generateSquadKey();
     const salt = generatePasscodeSalt();
-    const { authVerifier, wrapKey } = await derivePasscodeKeys('party-secret', salt, partyCode, 10_000);
-    const wrappedPartyKey = await wrapPartyKey(partyKeyRaw, wrapKey, partyCode);
+    const { authVerifier, wrapKey } = await derivePasscodeKeys('squad-secret', salt, squadCode, 10_000);
+    const wrappedSquadKey = await wrapSquadKey(squadKeyRaw, wrapKey, squadCode);
     const passcodeHash = await hashPasscode(authVerifier);
 
     const encConfig = await encryptJson(
-      partyKey,
+      squadKey,
       {
-        partyCode,
+        squadCode,
         title: 'Secret Hokkaido Trip',
         description: 'Otaru sushi',
         hostSub: 'host_e2ee_sub',
@@ -713,22 +824,22 @@ describe('D1 db helpers', () => {
         hostName: 'Alex',
         hostEmail: 'alex@example.com',
       },
-      buildAad(partyCode, 'config'),
+      buildAad(squadCode, 'config'),
     );
     const encHostProfile = await encryptJson(
-      partyKey,
+      squadKey,
       { displayName: 'Alex', avatarColor: '#FF6B4A' },
-      buildAad(partyCode, 'member', 'mem_host_1'),
+      buildAad(squadCode, 'member', 'mem_host_1'),
     );
 
-    const partyRow = await createEncryptedPartyInDb(env, {
-      partyCode,
+    const squadRow = await createEncryptedSquadInDb(env, {
+      squadCode,
       hostSub: 'host_e2ee_sub',
       hostMemberId: 'mem_host_1',
       status: 'planning',
       passcodeHash,
       passcodeSalt: salt,
-      wrappedPartyKey,
+      wrappedSquadKey,
       configPayload: encConfig.payload,
       configIv: encConfig.iv,
       hostProfilePayload: encHostProfile.payload,
@@ -736,14 +847,14 @@ describe('D1 db helpers', () => {
       now,
     });
 
-    expect(partyRow.encryption_version).toBe(1);
-    expect(partyRow.config_payload).not.toContain('Hokkaido');
+    expect(squadRow.encryption_version).toBe(1);
+    expect(squadRow.config_payload).not.toContain('Hokkaido');
 
     // Challenge returns 401 with passcodeSalt & encryptionVersion=1 and zero plaintext title/hostName
-    const denied = await requirePartyAccess(
-      new Request('https://example.com/api/parties/E2EE88'),
+    const denied = await requireSquadAccess(
+      new Request('https://example.com/api/squads/E2EE88'),
       env,
-      partyCode,
+      squadCode,
     );
     expect('challenge' in denied).toBe(true);
     if ('challenge' in denied) {
@@ -759,29 +870,29 @@ describe('D1 db helpers', () => {
         requiresPasscode: true,
         title: '',
         hostName: '',
-        partyCode,
+        squadCode,
         encryptionVersion: 1,
         passcodeSalt: salt,
       });
     }
 
-    const granted = await requirePartyAccess(
-      new Request('https://example.com/api/parties/E2EE88', {
-        headers: { 'X-Party-Passcode': authVerifier },
+    const granted = await requireSquadAccess(
+      new Request('https://example.com/api/squads/E2EE88', {
+        headers: { 'X-Squad-Passcode': authVerifier },
       }),
       env,
-      partyCode,
+      squadCode,
     );
-    expect('party' in granted).toBe(true);
+    expect('squad' in granted).toBe(true);
 
     const encGuestProfile = await encryptJson(
-      partyKey,
+      squadKey,
       { displayName: 'Bella', avatarColor: '#3B82F6' },
-      buildAad(partyCode, 'member', 'mem_guest_1'),
+      buildAad(squadCode, 'member', 'mem_guest_1'),
     );
     await addEncryptedMemberInDb(
       env,
-      partyCode,
+      squadCode,
       {
         memberId: 'mem_guest_1',
         authMode: 'guest',
@@ -795,13 +906,13 @@ describe('D1 db helpers', () => {
     );
 
     const encDates = await encryptJson(
-      partyKey,
+      squadKey,
       ['2026-12-21', '2026-12-22'],
-      buildAad(partyCode, 'availability', 'mem_guest_1'),
+      buildAad(squadCode, 'availability', 'mem_guest_1'),
     );
     await upsertEncryptedAvailabilityInDb(
       env,
-      partyCode,
+      squadCode,
       'mem_guest_1',
       encDates.payload,
       encDates.iv,
@@ -809,7 +920,7 @@ describe('D1 db helpers', () => {
     );
 
     const encExp = await encryptJson(
-      partyKey,
+      squadKey,
       {
         item: 'Uni Don',
         paidByMemberId: 'mem_host_1',
@@ -821,11 +932,11 @@ describe('D1 db helpers', () => {
         note: '',
         createdByMemberId: 'mem_host_1',
       },
-      buildAad(partyCode, 'expense', 'exp_e2ee_1'),
+      buildAad(squadCode, 'expense', 'exp_e2ee_1'),
     );
     await createEncryptedExpenseInDb(
       env,
-      partyCode,
+      squadCode,
       {
         expenseId: 'exp_e2ee_1',
         receiptId: 'rcp_e2ee_1',
@@ -841,26 +952,26 @@ describe('D1 db helpers', () => {
       },
     );
 
-    const receiptRow = await getReceiptById(env, partyCode, 'rcp_e2ee_1');
+    const receiptRow = await getReceiptById(env, squadCode, 'rcp_e2ee_1');
     expect(receiptRow?.data_iv).toBe('iv_receipt_1');
     expect(receiptRow?.data_base64).toBe('QUJDRA==');
 
-    const envelope = await loadEncryptedPartyEnvelope(env, partyRow, 'guest:bella_hash');
+    const envelope = await loadEncryptedSquadEnvelope(env, squadRow, 'guest:bella_hash');
     expect(envelope.currentMemberId).toBe('mem_guest_1');
     expect(envelope.isHost).toBe(false);
-    expect(envelope.wrappedPartyKey).toBe(wrappedPartyKey);
+    expect(envelope.wrappedSquadKey).toBe(wrappedSquadKey);
     expect(envelope.members).toHaveLength(2);
     expect(envelope.availability).toHaveLength(1);
     expect(envelope.expenses).toHaveLength(1);
 
     // Finalize settlements, then confirm and verify config_payload / config_iv stay untouched
     const encSettlingCfg = await encryptJson(
-      partyKey,
+      squadKey,
       { title: 'Secret Hokkaido Trip', status: 'settling' },
-      buildAad(partyCode, 'config'),
+      buildAad(squadCode, 'config'),
     );
     const encStl = await encryptJson(
-      partyKey,
+      squadKey,
       {
         fromMemberId: 'mem_guest_1',
         toMemberId: 'mem_host_1',
@@ -870,11 +981,11 @@ describe('D1 db helpers', () => {
         markedAt: '',
         note: '',
       },
-      buildAad(partyCode, 'settlement', 'stl_e2ee_1'),
+      buildAad(squadCode, 'settlement', 'stl_e2ee_1'),
     );
     await replaceEncryptedSettlementsAndLockInDb(
       env,
-      partyCode,
+      squadCode,
       [
         {
           settlementId: 'stl_e2ee_1',
@@ -889,9 +1000,9 @@ describe('D1 db helpers', () => {
       '2026-12-05T11:00:00.000Z',
     );
 
-    const settlingRow = (await getPartyByCode(env, partyCode))!;
+    const settlingRow = (await getSquadByCode(env, squadCode))!;
     const encStlConfirmed = await encryptJson(
-      partyKey,
+      squadKey,
       {
         fromMemberId: 'mem_guest_1',
         toMemberId: 'mem_host_1',
@@ -901,7 +1012,7 @@ describe('D1 db helpers', () => {
         markedAt: '2026-12-05T12:00:00.000Z',
         note: '',
       },
-      buildAad(partyCode, 'settlement', 'stl_e2ee_1'),
+      buildAad(squadCode, 'settlement', 'stl_e2ee_1'),
     );
     const updatedRow = await updateEncryptedSettlementInDb(
       env,
@@ -920,10 +1031,174 @@ describe('D1 db helpers', () => {
     expect(updatedRow.config_iv).toBe(encSettlingCfg.iv);
 
     const decryptedCfg = await decryptJson<{ title: string }>(
-      partyKey,
+      squadKey,
       { payload: updatedRow.config_payload, iv: updatedRow.config_iv },
-      buildAad(partyCode, 'config'),
+      buildAad(squadCode, 'config'),
     );
     expect(decryptedCfg.title).toBe('Secret Hokkaido Trip');
+  });
+
+  it('stores, updates, decrypts, and cascade-deletes encrypted bring items and cash pool deposits', async () => {
+    const env = makeEnv();
+    const { key: squadKey } = await generateSquadKey();
+    const squadCode = 'BRGPOL01';
+    const now = '2026-12-06T09:00:00.000Z';
+
+    const encConfig = await encryptJson(
+      squadKey,
+      {
+        squadCode,
+        title: 'Island Camping',
+        hostSub: 'host_camp',
+        hostMemberId: 'mem_host_c',
+        baseCurrency: 'HKD',
+        hostName: 'Alex',
+      },
+      buildAad(squadCode, 'config'),
+    );
+    const encHost = await encryptJson(
+      squadKey,
+      { displayName: 'Alex', avatarColor: '#C2412B' },
+      buildAad(squadCode, 'member', 'mem_host_c'),
+    );
+
+    await createEncryptedSquadInDb(env, {
+      squadCode,
+      hostSub: 'host_camp',
+      hostMemberId: 'mem_host_c',
+      status: 'active',
+      passcodeHash: '',
+      passcodeSalt: '',
+      wrappedSquadKey: '',
+      configPayload: encConfig.payload,
+      configIv: encConfig.iv,
+      hostProfilePayload: encHost.payload,
+      hostProfileIv: encHost.iv,
+      now,
+    });
+
+    // 1. Create encrypted bring item -> update to packed -> load & decrypt
+    const encBring1 = await encryptJson(
+      squadKey,
+      {
+        name: 'Camping Stove',
+        quantity: '1',
+        note: '',
+        claimedByMemberId: null,
+        createdByMemberId: 'mem_host_c',
+      },
+      buildAad(squadCode, 'bring', 'brg_stove001'),
+    );
+    await createEncryptedBringItemInDb(env, squadCode, {
+      itemId: 'brg_stove001',
+      status: 'unclaimed',
+      itemPayload: encBring1.payload,
+      itemIv: encBring1.iv,
+      now,
+    });
+
+    const encBring2 = await encryptJson(
+      squadKey,
+      {
+        name: 'Camping Stove',
+        quantity: '1',
+        note: 'Fuel packed too',
+        claimedByMemberId: 'mem_host_c',
+        createdByMemberId: 'mem_host_c',
+      },
+      buildAad(squadCode, 'bring', 'brg_stove001'),
+    );
+    await updateEncryptedBringItemInDb(env, squadCode, {
+      itemId: 'brg_stove001',
+      status: 'packed',
+      itemPayload: encBring2.payload,
+      itemIv: encBring2.iv,
+      now: '2026-12-06T09:10:00.000Z',
+    });
+
+    // 2. Create encrypted pool deposit + second deposit to soft-delete
+    const encPool1 = await encryptJson(
+      squadKey,
+      {
+        treasurerMemberId: 'mem_host_c',
+        perPersonBaseMinor: 20000,
+        contributorMemberIds: ['mem_host_c'],
+        note: 'Round 1 cash pool',
+        createdByMemberId: 'mem_host_c',
+      },
+      buildAad(squadCode, 'pool', 'pol_round001'),
+    );
+    await createEncryptedPoolDepositInDb(env, squadCode, {
+      depositId: 'pol_round001',
+      depositPayload: encPool1.payload,
+      depositIv: encPool1.iv,
+      now,
+    });
+
+    const encPool2 = await encryptJson(
+      squadKey,
+      {
+        treasurerMemberId: 'mem_host_c',
+        perPersonBaseMinor: 5000,
+        contributorMemberIds: ['mem_host_c'],
+        note: 'Accidental round',
+        createdByMemberId: 'mem_host_c',
+      },
+      buildAad(squadCode, 'pool', 'pol_round002'),
+    );
+    await createEncryptedPoolDepositInDb(env, squadCode, {
+      depositId: 'pol_round002',
+      depositPayload: encPool2.payload,
+      depositIv: encPool2.iv,
+      now: '2026-12-06T09:15:00.000Z',
+    });
+    await softDeletePoolDepositInDb(env, squadCode, 'pol_round002', '2026-12-06T09:20:00.000Z');
+
+    const row = (await getSquadByCode(env, squadCode))!;
+    const envelope = await loadEncryptedSquadEnvelope(env, row, 'google:host_camp');
+    expect(envelope.bringItems).toHaveLength(1);
+    expect(envelope.bringItems![0].status).toBe('packed');
+
+    const decryptedBring = await decryptJson<{ name: string; claimedByMemberId: string | null }>(
+      squadKey,
+      { payload: envelope.bringItems![0].itemPayload, iv: envelope.bringItems![0].itemIv },
+      buildAad(squadCode, 'bring', 'brg_stove001'),
+    );
+    expect(decryptedBring).toMatchObject({
+      name: 'Camping Stove',
+      claimedByMemberId: 'mem_host_c',
+    });
+
+    expect(envelope.poolDeposits).toHaveLength(2);
+    expect(envelope.poolDeposits![0].isDeleted).toBe(false);
+    expect(envelope.poolDeposits![1].isDeleted).toBe(true);
+
+    const decryptedPool = await decryptJson<{ perPersonBaseMinor: number; note: string }>(
+      squadKey,
+      {
+        payload: envelope.poolDeposits![0].depositPayload,
+        iv: envelope.poolDeposits![0].depositIv,
+      },
+      buildAad(squadCode, 'pool', 'pol_round001'),
+    );
+    expect(decryptedPool).toMatchObject({
+      perPersonBaseMinor: 20000,
+      note: 'Round 1 cash pool',
+    });
+
+    // Test single bring delete and cascade squad delete
+    await deleteBringItemInDb(env, squadCode, 'brg_stove001', '2026-12-06T09:25:00.000Z');
+    expect(await getBringItemInDb(env, squadCode, 'brg_stove001')).toBeNull();
+
+    await createEncryptedBringItemInDb(env, squadCode, {
+      itemId: 'brg_lantern1',
+      status: 'unclaimed',
+      itemPayload: encBring1.payload,
+      itemIv: encBring1.iv,
+      now: '2026-12-06T09:30:00.000Z',
+    });
+    expect(await deleteSquadInDb(env, squadCode)).toBe(true);
+    expect(await getBringItemInDb(env, squadCode, 'brg_lantern1')).toBeNull();
+    expect(await getPoolDepositInDb(env, squadCode, 'pol_round001')).toBeNull();
   });
 });
