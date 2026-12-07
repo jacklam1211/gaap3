@@ -24,7 +24,7 @@ export const en = {
 
   // Home
   createPartyCta: 'Create a Party',
-  createPartySub: 'Fast $0 serverless party planner & expense splitter',
+  createPartySub: 'Zero-knowledge encrypted · $0 serverless party planner',
   joinByCodeLabel: 'Have an invite code?',
   joinByCodePlaceholder: 'Enter code (e.g. TOKYO26)',
   joinBtn: 'Join',
@@ -75,9 +75,17 @@ export const en = {
   // Passcode & Identity
   passcodeGateTitle: 'Passcode Required',
   passcodeGateDesc: 'Hosted by {host}. Enter the party passcode to join.',
+  passcodeGateDescE2ee: 'This party ({code}) is end-to-end encrypted. Enter the passcode to unlock.',
   passcodeInputPlaceholder: 'Enter passcode',
   unlockBtn: 'Unlock Party',
   wrongPasscode: 'Incorrect passcode. Please try again.',
+  missingKeyTitle: 'Encryption Key Required',
+  missingKeyDesc:
+    'This party is end-to-end encrypted and your browser does not have its key. Paste the full invite link shared by your Host to unlock.',
+  missingKeyPlaceholder: 'Paste full invite link (with #k=...) or key',
+  missingKeyInvalid: 'Invalid invite link or encryption key.',
+  encryptedPartyLockedTitle: 'Encrypted Party ({code})',
+  e2eeBadge: 'End-to-End Encrypted',
   joinModalTitle: 'Join this party',
   joinModalDesc: 'Choose Google Sign-In or join as a Guest on this device.',
   continueWithGoogle: 'Continue with Google',

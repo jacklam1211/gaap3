@@ -25,6 +25,7 @@ import { DatesTab } from '@/components/dates/DatesTab';
 import { ExpensesTab } from '@/components/expenses/ExpensesTab';
 import { HostControlsModal } from '@/components/party/HostControlsModal';
 import { InviteQrModal } from '@/components/party/InviteQrModal';
+import { MissingKeyGate } from '@/components/party/MissingKeyGate';
 import { PasscodeGate } from '@/components/party/PasscodeGate';
 import { WhoAreYouModal } from '@/components/party/WhoAreYouModal';
 import { SettleTab } from '@/components/settlement/SettleTab';
@@ -37,6 +38,11 @@ import {
   savePasscode,
 } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
+import {
+  buildPartyInviteUrl,
+  captureKeyFromLocationHash,
+  savePartyKey,
+} from '@/services/keyStore';
 import { copyToClipboard } from '@/utils/clipboard';
 
 interface PartyPageProps {
@@ -58,6 +64,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   const [error, setError] = useState('');
   const [challenge, setChallenge] = useState<PasscodeChallenge | null>(null);
   const [passcodeError, setPasscodeError] = useState(false);
+  const [missingKey, setMissingKey] = useState(false);
 
   const [currentMemberId, setCurrentMemberId] = useState<string | null>(null);
   const [showIdentityModal, setShowIdentityModal] = useState(false);
@@ -75,17 +82,25 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   }, []);
 
   const loadParty = useCallback(
-    async (passcodeOverride?: string, authOverride?: HostAuthSession | null) => {
+    async (
+      passcodeOverride?: string,
+      authOverride?: HostAuthSession | null,
+      passcodeSaltOverride?: string,
+    ) => {
       setLoading(true);
       setError('');
+      setMissingKey(false);
       const passcode = passcodeOverride ?? getSavedPasscode(partyCode);
       const activeAuth = authOverride !== undefined ? authOverride : hostSession;
       try {
-        const loaded = await apiClient.getParty(partyCode, passcode, activeAuth);
+        const loaded = await apiClient.getParty(partyCode, passcode, activeAuth, {
+          passcodeSalt: passcodeSaltOverride,
+        });
         lastFetchAtRef.current = Date.now();
         setState(loaded);
         setChallenge(null);
         setPasscodeError(false);
+        setMissingKey(false);
 
         if (passcodeOverride) {
           savePasscode(partyCode, passcodeOverride);
@@ -115,10 +130,13 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           setShowIdentityModal(true);
         }
       } catch (err) {
-        const e = err as Error & { status?: number; challenge?: PasscodeChallenge };
+        const e = err as Error & { status?: number; code?: string; challenge?: PasscodeChallenge };
         if (e.status === 401 && e.challenge) {
           setChallenge(e.challenge);
           if (passcodeOverride) setPasscodeError(true);
+        } else if (e.code === 'MISSING_E2EE_KEY') {
+          setChallenge(null);
+          setMissingKey(true);
         } else {
           if (e.status === 404) {
             removeRecentParty(partyCode);
@@ -133,20 +151,21 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   );
 
   useEffect(() => {
+    captureKeyFromLocationHash(partyCode);
     loadParty();
   }, [partyCode, hostSession?.sub, loadParty]);
 
   useEffect(() => {
     const onFocus = () => {
-      if (Date.now() - lastFetchAtRef.current > 15_000 && !challenge) {
+      if (Date.now() - lastFetchAtRef.current > 15_000 && !challenge && !missingKey) {
         loadParty();
       }
     };
     window.addEventListener('focus', onFocus);
     return () => window.removeEventListener('focus', onFocus);
-  }, [loadParty, challenge]);
+  }, [loadParty, challenge, missingKey]);
 
-  if (loading && !state && !challenge) {
+  if (loading && !state && !challenge && !missingKey) {
     return (
       <div className="mx-auto max-w-3xl px-4 py-16 text-center text-sm font-bold text-[#5C6B7F]">
         {t('loading')}
@@ -159,7 +178,20 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
       <PasscodeGate
         challenge={challenge}
         error={passcodeError}
-        onUnlock={(pw) => loadParty(pw)}
+        onUnlock={(pw) => loadParty(pw, undefined, challenge.passcodeSalt)}
+      />
+    );
+  }
+
+  if (missingKey) {
+    return (
+      <MissingKeyGate
+        partyCode={partyCode}
+        onSubmitKey={(key) => {
+          savePartyKey(partyCode, key);
+          setMissingKey(false);
+          loadParty();
+        }}
       />
     );
   }
@@ -261,7 +293,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
             <button
               type="button"
               onClick={async () => {
-                const inviteUrl = `${window.location.origin}/p/${state.config.partyCode}`;
+                const inviteUrl = buildPartyInviteUrl(state.config.partyCode);
                 const ok = await copyToClipboard(inviteUrl);
                 if (ok) onNotify(t('copied'));
                 else window.prompt(t('copyManualPrompt'), inviteUrl);
@@ -508,7 +540,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
         <InviteQrModal
           title={state.config.title}
           partyCode={state.config.partyCode}
-          inviteUrl={`${window.location.origin}/p/${state.config.partyCode}`}
+          inviteUrl={buildPartyInviteUrl(state.config.partyCode)}
           onNotify={onNotify}
           onClose={() => setShowQrModal(false)}
         />

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { ArrowRight, CalendarRange, Lock, Plus, RotateCcw, Sun, Trash2, Users } from 'lucide-react';
+import { extractPartyCodeAndKey } from '@shared/e2ee';
 import type { PartyStatus, PartySummary } from '@shared/types';
 import { DeletePartyConfirmModal } from '@/components/party/DeletePartyConfirmModal';
 import { useI18n } from '@/i18n';
@@ -11,6 +12,7 @@ import {
   type RecentPartyItem,
 } from '@/services/apiClient';
 import type { HostAuthSession } from '@/services/googleDrive';
+import { savePartyKey } from '@/services/keyStore';
 import { mockStore, resetMockDb } from '@/services/mockStore';
 
 interface HomePageProps {
@@ -74,9 +76,12 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
 
   const handleJoinSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const cleaned = joinCode.trim().toUpperCase();
-    if (!cleaned) return;
-    navigate(`/p/${cleaned}`);
+    const { partyCode, key } = extractPartyCodeAndKey(joinCode);
+    if (!partyCode) return;
+    if (key) {
+      savePartyKey(partyCode, key);
+    }
+    navigate(`/p/${partyCode}`);
   };
 
   const handleResetDemo = () => {
@@ -101,7 +106,7 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
         <div className="relative z-10 space-y-4">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1 text-xs font-bold text-[#5C6B7F] backdrop-blur-xs">
             <Sun className="h-3.5 w-3.5 text-[#C2412B]" />
-            <span>$0 Serverless · Cloudflare D1</span>
+            <span>$0 Serverless · E2EE + D1</span>
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-snug max-w-xl text-[#232B38]">
@@ -132,9 +137,9 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
           <input
             type="text"
             value={joinCode}
-            onChange={(e) => setJoinCode(e.target.value.toUpperCase())}
+            onChange={(e) => setJoinCode(e.target.value)}
             placeholder={t('joinByCodePlaceholder')}
-            className="flex-1 rounded-2xl border border-[#E2E8F0] bg-[#F3F6FA] px-4 py-3 text-sm font-bold uppercase tracking-wider text-[#232B38] placeholder:normal-case placeholder:tracking-normal placeholder:font-normal placeholder:text-[#7D8B9E] focus:border-[#C2412B] focus:bg-white focus:outline-none"
+            className="flex-1 rounded-2xl border border-[#E2E8F0] bg-[#F3F6FA] px-4 py-3 text-sm font-bold tracking-wider text-[#232B38] placeholder:tracking-normal placeholder:font-normal placeholder:text-[#7D8B9E] focus:border-[#C2412B] focus:bg-white focus:outline-none"
           />
           <button
             type="submit"
@@ -173,13 +178,17 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
                   >
                     <div className="space-y-1 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-extrabold text-[#232B38] truncate">{p.title}</span>
+                        <span className="font-extrabold text-[#232B38] truncate">
+                          {p.isLockedKey
+                            ? t('encryptedPartyLockedTitle', { code: p.partyCode })
+                            : p.title}
+                        </span>
                         {statusBadge(p.status)}
                         {p.hasPasscode && <Lock className="h-3.5 w-3.5 text-[#5C6B7F]" />}
                       </div>
                       <div className="flex items-center gap-3 text-xs text-[#5C6B7F] font-semibold">
                         <span className="font-bold text-[#A83825]">{p.partyCode}</span>
-                        <span>{p.baseCurrency}</span>
+                        {p.baseCurrency && <span>{p.baseCurrency}</span>}
                         <span className="inline-flex items-center gap-1 tabular-nums">
                           <Users className="h-3.5 w-3.5" />
                           {t('membersCount', { n: p.memberCount })}

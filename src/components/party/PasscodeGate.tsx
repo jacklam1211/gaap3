@@ -25,9 +25,18 @@ export function PasscodeGate({ challenge, error, onUnlock }: PasscodeGateProps) 
         <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl bg-[#FFF2EE] text-[#C2412B]">
           <Lock className="h-6 w-6" />
         </div>
-        <h1 className="text-xl font-extrabold text-[#232B38]">{challenge.title}</h1>
+        <div className="space-y-1">
+          <div className="inline-flex rounded-full bg-[#F3F6FA] border border-[#E2E8F0] px-2.5 py-0.5 text-xs font-extrabold text-[#5C6B7F]">
+            {challenge.partyCode}
+          </div>
+          <h1 className="text-xl font-extrabold text-[#232B38]">
+            {challenge.title || t('passcodeGateTitle')}
+          </h1>
+        </div>
         <p className="text-sm text-[#5C6B7F]">
-          {t('passcodeGateDesc', { host: challenge.hostName || 'Host' })}
+          {challenge.hostName
+            ? t('passcodeGateDesc', { host: challenge.hostName })
+            : t('passcodeGateDescE2ee', { code: challenge.partyCode })}
         </p>
 
         <form onSubmit={handleSubmit} className="space-y-3 pt-2">

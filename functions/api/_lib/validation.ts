@@ -18,6 +18,77 @@ export const MAX_AMOUNT_MINOR = 1_000_000_000_000;
 export const MAX_RECEIPT_CHUNK_CHARS = 45_000;
 export const MAX_RECEIPT_CHUNKS = 4;
 export const MAX_RECEIPT_BYTES = 250_000;
+export const MAX_ENCRYPTED_RECEIPT_B64_CHARS = 360_000;
+
+const PARTY_CODE_RE = /^[A-Z0-9]{4,16}$/;
+const RECORD_ID_RE = /^(mem|exp|rcp|stl)_[A-Za-z0-9_-]{8,48}$/;
+
+export function isValidPartyCode(code: unknown): code is string {
+  return typeof code === 'string' && PARTY_CODE_RE.test(code.trim().toUpperCase());
+}
+
+export function isValidRecordId(
+  id: unknown,
+  prefix: 'mem' | 'exp' | 'rcp' | 'stl',
+): id is string {
+  return typeof id === 'string' && RECORD_ID_RE.test(id) && id.startsWith(`${prefix}_`);
+}
+
+export function isValidCiphertextField(
+  payload: unknown,
+  iv: unknown,
+  maxPayloadLen = 32_768,
+): boolean {
+  return (
+    typeof payload === 'string' &&
+    payload.length > 0 &&
+    payload.length <= maxPayloadLen &&
+    typeof iv === 'string' &&
+    iv.length > 0 &&
+    iv.length <= 64
+  );
+}
+
+export function validateEncryptedReceiptPayload(
+  raw: unknown,
+):
+  | { ok: true; mimeType: 'image/webp' | 'image/jpeg'; byteSize: number; dataBase64: string; dataIv: string }
+  | { ok: false; status: number; error: string } {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return { ok: false, status: 400, error: 'Invalid encrypted receipt payload' };
+  }
+  const obj = raw as Record<string, unknown>;
+  const mimeType = obj.mimeType;
+  if (mimeType !== 'image/webp' && mimeType !== 'image/jpeg') {
+    return { ok: false, status: 400, error: 'Unsupported receipt image type' };
+  }
+  if (
+    typeof obj.byteSize !== 'number' ||
+    !Number.isFinite(obj.byteSize) ||
+    obj.byteSize <= 0 ||
+    obj.byteSize > MAX_RECEIPT_BYTES
+  ) {
+    return { ok: false, status: 413, error: 'Receipt exceeds maximum allowed byte size' };
+  }
+  if (typeof obj.dataIv !== 'string' || obj.dataIv.length === 0 || obj.dataIv.length > 64) {
+    return { ok: false, status: 400, error: 'Invalid receipt IV' };
+  }
+  if (
+    typeof obj.dataBase64 !== 'string' ||
+    obj.dataBase64.length === 0 ||
+    obj.dataBase64.length > MAX_ENCRYPTED_RECEIPT_B64_CHARS ||
+    !BASE64_RE.test(obj.dataBase64)
+  ) {
+    return { ok: false, status: 400, error: 'Invalid encrypted receipt data' };
+  }
+  return {
+    ok: true,
+    mimeType,
+    byteSize: Math.round(obj.byteSize),
+    dataBase64: obj.dataBase64,
+    dataIv: obj.dataIv,
+  };
+}
 
 const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const CURRENCY_CODE_RE = /^[A-Z]{3}$/;

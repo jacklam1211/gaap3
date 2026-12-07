@@ -1,6 +1,7 @@
-import type { Member } from '../../../../shared/types';
+import type { EncryptedMemberWire, Member } from '../../../../shared/types';
 import { generateId, pickAvatarColor } from '../../_lib/crypto';
 import {
+  addEncryptedMemberInDb,
   addMemberInDb,
   listPartyMembers,
   type MemberProfilePayload,
@@ -8,7 +9,12 @@ import {
   resolveCallerIdentity,
 } from '../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../_lib/types';
-import { MAX_DISPLAY_NAME_LEN, sanitizeSpreadsheetText } from '../../_lib/validation';
+import {
+  isValidCiphertextField,
+  isValidRecordId,
+  MAX_DISPLAY_NAME_LEN,
+  sanitizeSpreadsheetText,
+} from '../../_lib/validation';
 
 function disambiguateName(baseName: string, existingActiveNames: string[]): string {
   const taken = new Set(existingActiveNames.map((n) => n.trim().toLowerCase()));
@@ -38,13 +44,82 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     return errorResponse('Google sign-in or guest token is required', 400);
   }
 
-  let body: { displayName?: string };
+  let body: {
+    displayName?: string;
+    memberId?: string;
+    profilePayload?: string;
+    profileIv?: string;
+  };
   try {
-    body = (await request.json()) as { displayName?: string };
+    body = (await request.json()) as {
+      displayName?: string;
+      memberId?: string;
+      profilePayload?: string;
+      profileIv?: string;
+    };
   } catch {
     body = {};
   }
 
+  if (access.party.encryption_version === 1) {
+    try {
+      const existingRows = await listPartyMembers(env, access.party.party_code);
+      const existingRow = existingRows.find(
+        (r) => Boolean(r.is_active) && r.auth_key === caller.authKey,
+      );
+      if (existingRow) {
+        const encryptedMember: EncryptedMemberWire = {
+          memberId: existingRow.member_id,
+          isHost: Boolean(existingRow.is_host),
+          isActive: true,
+          authMode: existingRow.auth_mode === 'google' ? 'google' : 'guest',
+          profilePayload: existingRow.profile_payload,
+          profileIv: existingRow.profile_iv,
+          joinedAt: existingRow.joined_at,
+        };
+        return jsonResponse({ encryptedMember }, 200);
+      }
+
+      if (!isValidRecordId(body.memberId, 'mem')) {
+        return errorResponse('Valid memberId is required', 400);
+      }
+      if (!isValidCiphertextField(body.profilePayload, body.profileIv, 4_096)) {
+        return errorResponse('Valid encrypted profilePayload and profileIv are required', 400);
+      }
+
+      const now = new Date().toISOString();
+      const activeCount = existingRows.filter((r) => Boolean(r.is_active)).length + 1;
+      await addEncryptedMemberInDb(
+        env,
+        access.party.party_code,
+        {
+          memberId: body.memberId,
+          authMode: caller.authMode,
+          authKey: caller.authKey,
+          profilePayload: body.profilePayload!,
+          profileIv: body.profileIv!,
+          joinedAt: now,
+        },
+        activeCount,
+        now,
+      );
+
+      const encryptedMember: EncryptedMemberWire = {
+        memberId: body.memberId,
+        isHost: false,
+        isActive: true,
+        authMode: caller.authMode,
+        profilePayload: body.profilePayload!,
+        profileIv: body.profileIv!,
+        joinedAt: now,
+      };
+      return jsonResponse({ encryptedMember }, 201);
+    } catch (err) {
+      return serverErrorResponse('POST /api/parties/:code/members (e2ee)', err, 'Failed to add member');
+    }
+  }
+
+  // Legacy plaintext v0 path
   const bodyName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
   const rawName = bodyName || caller.googleUser?.name?.trim() || '';
   if (!rawName) {
@@ -57,7 +132,6 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
   try {
     const existingRows = await listPartyMembers(env, access.party.party_code);
 
-    // Idempotent return if this Google user or Guest browser already joined
     const existingRow = existingRows.find(
       (r) => Boolean(r.is_active) && r.auth_key === caller.authKey,
     );

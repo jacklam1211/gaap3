@@ -4,9 +4,10 @@ import {
   requirePartyAccess,
   resolveCallerIdentity,
   upsertAvailabilityInDb,
+  upsertEncryptedAvailabilityInDb,
 } from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
-import { validateAvailabilityDates } from '../../../_lib/validation';
+import { isValidCiphertextField, validateAvailabilityDates } from '../../../_lib/validation';
 
 export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
   request,
@@ -23,9 +24,9 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
     return errorResponse('Identity required to save availability', 401);
   }
 
-  let body: { dates?: unknown };
+  let body: { dates?: unknown; datesPayload?: unknown; datesIv?: unknown };
   try {
-    body = (await request.json()) as { dates?: unknown };
+    body = (await request.json()) as { dates?: unknown; datesPayload?: unknown; datesIv?: unknown };
   } catch {
     return errorResponse('Invalid JSON body', 400);
   }
@@ -41,6 +42,22 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
     const isHostCaller = caller.googleUser?.sub === access.party.host_sub;
     if (storedAuthKey && storedAuthKey !== caller.authKey && !isHostCaller) {
       return errorResponse('You can only edit your own availability', 403);
+    }
+
+    if (access.party.encryption_version === 1) {
+      if (!isValidCiphertextField(body.datesPayload, body.datesIv, 16_384)) {
+        return errorResponse('Valid encrypted datesPayload and datesIv are required', 400);
+      }
+      const now = new Date().toISOString();
+      await upsertEncryptedAvailabilityInDb(
+        env,
+        access.party.party_code,
+        memberId,
+        body.datesPayload as string,
+        body.datesIv as string,
+        now,
+      );
+      return jsonResponse({ updatedAt: now });
     }
 
     const cfg = parseConfigPayload(access.party);

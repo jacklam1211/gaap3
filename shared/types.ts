@@ -37,6 +37,7 @@ export interface PartySummary {
   memberCount: number;
   createdAt: string;
   updatedAt: string;
+  isLockedKey?: boolean;
 }
 
 export interface Member {
@@ -164,4 +165,79 @@ export interface PasscodeChallenge {
   title: string;
   hostName: string;
   partyCode: string;
+  encryptionVersion?: number;
+  passcodeSalt?: string;
+}
+
+export interface EncryptedMemberWire {
+  memberId: string;
+  isHost: boolean;
+  isActive: boolean;
+  authMode: AuthMode;
+  profilePayload: string;
+  profileIv: string;
+  joinedAt: string;
+}
+
+export interface EncryptedAvailabilityWire {
+  memberId: string;
+  datesPayload: string;
+  datesIv: string;
+  updatedAt: string;
+}
+
+export interface EncryptedExpenseWire {
+  expenseId: string;
+  receiptId: string;
+  expensePayload: string;
+  expenseIv: string;
+  isDeleted: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EncryptedSettlementWire {
+  settlementId: string;
+  status: SettlementStatus;
+  settlementPayload: string;
+  settlementIv: string;
+  updatedAt: string;
+}
+
+export interface EncryptedPartyEnvelope {
+  encryptionVersion: 1;
+  partyCode: string;
+  isHost: boolean;
+  hasPasscode: boolean;
+  passcodeSalt: string;
+  wrappedPartyKey: string;
+  status: PartyStatus;
+  currentMemberId: string | null;
+  configPayload: string;
+  configIv: string;
+  createdAt: string;
+  updatedAt: string;
+  members: EncryptedMemberWire[];
+  availability: EncryptedAvailabilityWire[];
+  expenses: EncryptedExpenseWire[];
+  settlements: EncryptedSettlementWire[];
+}
+
+export interface EncryptedPartySummaryRow {
+  encryptionVersion: 1;
+  partyCode: string;
+  hostSub: string;
+  status: PartyStatus;
+  hasPasscode: boolean;
+  memberCount: number;
+  configPayload: string;
+  configIv: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface EncryptedReceiptResponse {
+  mimeType: 'image/webp' | 'image/jpeg';
+  dataBase64: string;
+  dataIv: string;
 }

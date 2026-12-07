@@ -1,8 +1,8 @@
 import { getReceiptById, requirePartyAccess } from '../../../_lib/db';
-import { errorResponse, serverErrorResponse, type Env } from '../../../_lib/types';
+import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 
 export function buildReceiptHeaders(
-  mimeType: 'image/webp' | 'image/jpeg',
+  mimeType: 'image/webp' | 'image/jpeg' | 'application/json',
   hasPasscode: boolean,
 ): Record<string, string> {
   const headers: Record<string, string> = {
@@ -34,6 +34,22 @@ export const onRequestGet: PagesFunction<Env, 'code' | 'receiptId'> = async ({
       return errorResponse('Receipt not found', 404);
     }
 
+    const imageMime: 'image/webp' | 'image/jpeg' =
+      receipt.mime_type === 'image/jpeg' ? 'image/jpeg' : 'image/webp';
+    const hasPasscode = Boolean(access.party.passcode_hash);
+
+    if (receipt.data_iv) {
+      return jsonResponse(
+        {
+          mimeType: imageMime,
+          dataBase64: receipt.data_base64,
+          dataIv: receipt.data_iv,
+        },
+        200,
+        buildReceiptHeaders('application/json', hasPasscode),
+      );
+    }
+
     const binaryStr = atob(receipt.data_base64);
     const bytes = new Uint8Array(binaryStr.length);
     for (let i = 0; i < binaryStr.length; i++) {
@@ -42,10 +58,7 @@ export const onRequestGet: PagesFunction<Env, 'code' | 'receiptId'> = async ({
 
     return new Response(bytes, {
       status: 200,
-      headers: buildReceiptHeaders(
-        receipt.mime_type === 'image/jpeg' ? 'image/jpeg' : 'image/webp',
-        Boolean(access.party.passcode_hash),
-      ),
+      headers: buildReceiptHeaders(imageMime, hasPasscode),
     });
   } catch (err) {
     return serverErrorResponse('GET /api/parties/:code/receipts/:receiptId', err, 'Failed to load receipt');

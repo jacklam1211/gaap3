@@ -2,14 +2,20 @@ import type { SettlementRecord, SettlementStatus } from '../../../../../shared/t
 import {
   getSettlementInDb,
   hydrateSettlementRow,
+  loadEncryptedPartyEnvelope,
   loadPartyState,
   requirePartyAccess,
   resolveCallerIdentity,
   sanitizePartyStateForClient,
+  updateEncryptedSettlementInDb,
   updateSettlementInDb,
 } from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
-import { MAX_NOTE_LEN, sanitizeSpreadsheetText } from '../../../_lib/validation';
+import {
+  isValidCiphertextField,
+  MAX_NOTE_LEN,
+  sanitizeSpreadsheetText,
+} from '../../../_lib/validation';
 
 export const onRequestPatch: PagesFunction<Env, 'code' | 'settlementId'> = async ({
   request,
@@ -21,17 +27,59 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'settlementId'> = async
   const access = await requirePartyAccess(request, env, code);
   if ('challenge' in access) return access.challenge;
 
-  let body: { status?: unknown; markedByMemberId?: unknown; note?: unknown };
+  let body: {
+    status?: unknown;
+    markedByMemberId?: unknown;
+    note?: unknown;
+    settlementPayload?: unknown;
+    settlementIv?: unknown;
+  };
   try {
     body = (await request.json()) as {
       status?: unknown;
       markedByMemberId?: unknown;
       note?: unknown;
+      settlementPayload?: unknown;
+      settlementIv?: unknown;
     };
   } catch {
     return errorResponse('Invalid JSON body', 400);
   }
 
+  const nextStatus: SettlementStatus =
+    body.status === 'paid' || body.status === 'confirmed' ? body.status : 'pending';
+
+  if (access.party.encryption_version === 1) {
+    if (!isValidCiphertextField(body.settlementPayload, body.settlementIv, 8_192)) {
+      return errorResponse('Valid encrypted settlementPayload and settlementIv are required', 400);
+    }
+
+    try {
+      const row = await getSettlementInDb(env, access.party.party_code, settlementId);
+      if (!row) {
+        return errorResponse('Settlement transfer not found', 404);
+      }
+      const now = new Date().toISOString();
+      const updatedPartyRow = await updateEncryptedSettlementInDb(
+        env,
+        access.party,
+        {
+          settlementId,
+          status: nextStatus,
+          settlementPayload: body.settlementPayload as string,
+          settlementIv: body.settlementIv as string,
+        },
+        now,
+      );
+      const caller = await resolveCallerIdentity(request, env);
+      const encrypted = await loadEncryptedPartyEnvelope(env, updatedPartyRow, caller?.authKey);
+      return jsonResponse({ encrypted });
+    } catch (err) {
+      return serverErrorResponse('PATCH /api/parties/:code/settlements/:settlementId (e2ee)', err, 'Failed to update settlement status');
+    }
+  }
+
+  // Legacy plaintext v0 path
   if (body.note !== undefined && (typeof body.note !== 'string' || body.note.trim().length > MAX_NOTE_LEN)) {
     return errorResponse(`note must be at most ${MAX_NOTE_LEN} characters`, 400);
   }
@@ -41,9 +89,6 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'settlementId'> = async
   ) {
     return errorResponse('Invalid markedByMemberId', 400);
   }
-
-  const nextStatus: SettlementStatus =
-    body.status === 'paid' || body.status === 'confirmed' ? body.status : 'pending';
 
   try {
     const row = await getSettlementInDb(env, access.party.party_code, settlementId);

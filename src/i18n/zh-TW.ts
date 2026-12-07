@@ -26,7 +26,7 @@ export const zhTW: TranslationDict = {
 
   // Home
   createPartyCta: '建立新派對',
-  createPartySub: '零費用極速群組夾日子與分帳工具',
+  createPartySub: '零知識端對端加密 · 零費用派對夾日子與分帳',
   joinByCodeLabel: '已有邀請碼？',
   joinByCodePlaceholder: '輸入派對代碼（如 TOKYO26）',
   joinBtn: '加入',
@@ -77,9 +77,17 @@ export const zhTW: TranslationDict = {
   // Passcode & Identity
   passcodeGateTitle: '需要派對密碼',
   passcodeGateDesc: '由 {host} 主辦，請輸入密碼進入。',
+  passcodeGateDescE2ee: '此派對（{code}）已端對端加密，請輸入密碼解鎖。',
   passcodeInputPlaceholder: '輸入密碼',
   unlockBtn: '解鎖進入',
   wrongPasscode: '密碼不正確，請重試。',
+  missingKeyTitle: '需要派對加密金鑰',
+  missingKeyDesc:
+    '此派對已採用零知識端對端加密，此裝置尚未儲存金鑰。請貼上主辦人分享的完整邀請連結以解鎖。',
+  missingKeyPlaceholder: '貼上完整邀請連結（含 #k=...）或金鑰',
+  missingKeyInvalid: '無效的邀請連結或加密金鑰。',
+  encryptedPartyLockedTitle: '已加密派對（{code}）',
+  e2eeBadge: '端對端加密',
   joinModalTitle: '加入這個派對',
   joinModalDesc: '選擇使用 Google 帳號登入，或以本機訪客身分加入。',
   continueWithGoogle: '使用 Google 帳號繼續',

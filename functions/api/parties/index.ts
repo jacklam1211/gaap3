@@ -1,7 +1,10 @@
-import type { DateMode, Member, PartyConfig, PartyState } from '../../../shared/types';
+import type { DateMode, Member, PartyConfig, PartyState, PartyStatus } from '../../../shared/types';
 import { generateId, generatePartyCode, hashPasscode, pickAvatarColor } from '../_lib/crypto';
 import {
+  createEncryptedPartyInDb,
   createPartyInDb,
+  loadEncryptedPartyEnvelope,
+  normalizePartyCode,
   partyCodeExists,
   sanitizePartyStateForClient,
 } from '../_lib/db';
@@ -9,6 +12,9 @@ import { verifyHostIdToken } from '../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../_lib/types';
 import {
   isValidCalendarDate,
+  isValidCiphertextField,
+  isValidPartyCode,
+  isValidRecordId,
   MAX_DESCRIPTION_LEN,
   MAX_PASSCODE_LEN,
   MAX_TITLE_LEN,
@@ -17,15 +23,26 @@ import {
 } from '../_lib/validation';
 
 interface CreatePartyBody {
-  title: string;
+  encryptionVersion?: number;
+  partyCode?: string;
+  hostMemberId?: string;
+  status?: PartyStatus;
+  configPayload?: string;
+  configIv?: string;
+  hostProfilePayload?: string;
+  hostProfileIv?: string;
+  passcodeVerifier?: string;
+  passcodeSalt?: string;
+  wrappedPartyKey?: string;
+  title?: string;
   description?: string;
-  dateMode: DateMode;
+  dateMode?: DateMode;
   candidateStartDate?: string;
   candidateEndDate?: string;
   targetDurationDays?: number;
   confirmedStartDate?: string;
   confirmedEndDate?: string;
-  baseCurrency: string;
+  baseCurrency?: string;
   passcode?: string;
 }
 
@@ -42,6 +59,68 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return errorResponse('Invalid JSON body', 400);
   }
 
+  if (body.encryptionVersion === 1) {
+    if (!isValidPartyCode(body.partyCode)) {
+      return errorResponse('Valid partyCode is required', 400);
+    }
+    if (!isValidRecordId(body.hostMemberId, 'mem')) {
+      return errorResponse('Valid hostMemberId is required', 400);
+    }
+    if (!isValidCiphertextField(body.configPayload, body.configIv, 16_384)) {
+      return errorResponse('Valid encrypted configPayload and configIv are required', 400);
+    }
+    if (!isValidCiphertextField(body.hostProfilePayload, body.hostProfileIv, 4_096)) {
+      return errorResponse('Valid encrypted hostProfilePayload and hostProfileIv are required', 400);
+    }
+
+    const passcodeVerifier = typeof body.passcodeVerifier === 'string' ? body.passcodeVerifier.trim() : '';
+    const passcodeSalt = typeof body.passcodeSalt === 'string' ? body.passcodeSalt.trim() : '';
+    const wrappedPartyKey = typeof body.wrappedPartyKey === 'string' ? body.wrappedPartyKey.trim() : '';
+    if (passcodeVerifier) {
+      if (
+        passcodeVerifier.length > 256 ||
+        !passcodeSalt ||
+        passcodeSalt.length > 64 ||
+        !wrappedPartyKey ||
+        wrappedPartyKey.length > 512
+      ) {
+        return errorResponse('Invalid passcode wrapping fields', 400);
+      }
+    }
+
+    const partyCode = normalizePartyCode(body.partyCode);
+    const status: PartyStatus = body.status === 'active' ? 'active' : 'planning';
+
+    try {
+      if (await partyCodeExists(env, partyCode)) {
+        return jsonResponse({ error: 'Party code already exists', code: 'PARTY_CODE_TAKEN' }, 409);
+      }
+
+      const now = new Date().toISOString();
+      const passcodeHash = passcodeVerifier ? await hashPasscode(passcodeVerifier) : '';
+      const partyRow = await createEncryptedPartyInDb(env, {
+        partyCode,
+        hostSub: host.sub,
+        hostMemberId: body.hostMemberId,
+        status,
+        passcodeHash,
+        passcodeSalt: passcodeVerifier ? passcodeSalt : '',
+        wrappedPartyKey: passcodeVerifier ? wrappedPartyKey : '',
+        configPayload: body.configPayload!,
+        configIv: body.configIv!,
+        hostProfilePayload: body.hostProfilePayload!,
+        hostProfileIv: body.hostProfileIv!,
+        now,
+      });
+
+      const encrypted = await loadEncryptedPartyEnvelope(env, partyRow, `google:${host.sub}`);
+      return jsonResponse({ partyCode, encrypted }, 201);
+    } catch (err) {
+      return serverErrorResponse('POST /api/parties (e2ee)', err, 'Failed to create party');
+    }
+  }
+
+  // Legacy plaintext v0 path
   const trimmedTitle = typeof body.title === 'string' ? body.title.trim() : '';
   if (!trimmedTitle) {
     return errorResponse('Party title is required', 400);

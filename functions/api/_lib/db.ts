@@ -2,6 +2,12 @@ import type {
   AuthMode,
   AvailabilityRecord,
   DateMode,
+  EncryptedAvailabilityWire,
+  EncryptedExpenseWire,
+  EncryptedMemberWire,
+  EncryptedPartyEnvelope,
+  EncryptedPartySummaryRow,
+  EncryptedSettlementWire,
   Expense,
   Member,
   PartyConfig,
@@ -237,6 +243,24 @@ export async function requirePartyAccess(
     const provided = request.headers.get('X-Party-Passcode') ?? '';
     const ok = await verifyPasscode(provided, party.passcode_hash);
     if (!ok) {
+      if (party.encryption_version === 1) {
+        return {
+          challenge: new Response(
+            JSON.stringify({
+              requiresPasscode: true,
+              title: '',
+              hostName: '',
+              partyCode: party.party_code,
+              encryptionVersion: 1,
+              passcodeSalt: party.passcode_salt,
+            }),
+            {
+              status: 401,
+              headers: { 'Content-Type': 'application/json' },
+            },
+          ),
+        };
+      }
       const cfg = parseConfigPayload(party);
       return {
         challenge: new Response(
@@ -883,6 +907,479 @@ export async function updateSettlementInDb(
     ...partyRow,
     status: desiredPartyStatus,
     config_payload: nextConfigJson,
+    updated_at: now,
+  };
+}
+
+// ---------- Zero-Knowledge E2EE Helpers (encryption_version = 1) ----------
+
+export async function listHostPartiesMixed(
+  env: Env,
+  hostSub: string,
+): Promise<(EncryptedPartySummaryRow | PartySummary)[]> {
+  const res = await env.DB.prepare(
+    'SELECT * FROM parties WHERE host_sub = ? AND is_deleted = 0 ORDER BY updated_at DESC',
+  )
+    .bind(hostSub)
+    .all<PartyDbRow>();
+
+  return (res.results ?? []).map((row) => {
+    if (row.encryption_version === 1) {
+      return {
+        encryptionVersion: 1,
+        partyCode: row.party_code,
+        hostSub: row.host_sub,
+        status: row.status,
+        hasPasscode: Boolean(row.passcode_hash),
+        memberCount: row.member_count,
+        configPayload: row.config_payload,
+        configIv: row.config_iv,
+        createdAt: row.created_at,
+        updatedAt: row.updated_at,
+      } satisfies EncryptedPartySummaryRow;
+    }
+    const cfg = parseConfigPayload(row);
+    return {
+      partyCode: row.party_code,
+      title: cfg.title,
+      hostSub: row.host_sub,
+      hostName: cfg.hostName,
+      hostEmail: cfg.hostEmail,
+      status: row.status,
+      dateMode: cfg.dateMode,
+      baseCurrency: cfg.baseCurrency,
+      hasPasscode: Boolean(row.passcode_hash),
+      memberCount: row.member_count,
+      createdAt: row.created_at,
+      updatedAt: row.updated_at,
+    } satisfies PartySummary;
+  });
+}
+
+export async function createEncryptedPartyInDb(
+  env: Env,
+  params: {
+    partyCode: string;
+    hostSub: string;
+    hostMemberId: string;
+    status: PartyStatus;
+    passcodeHash: string;
+    passcodeSalt: string;
+    wrappedPartyKey: string;
+    configPayload: string;
+    configIv: string;
+    hostProfilePayload: string;
+    hostProfileIv: string;
+    now: string;
+  },
+): Promise<PartyDbRow> {
+  const code = normalizePartyCode(params.partyCode);
+  const authKey = `google:${params.hostSub}`;
+
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO parties (
+        party_code, host_sub, status, passcode_hash, passcode_salt, wrapped_party_key,
+        encryption_version, member_count, config_payload, config_iv, created_at, updated_at, expires_at, is_deleted
+      ) VALUES (?, ?, ?, ?, ?, ?, 1, 1, ?, ?, ?, ?, '', 0)`,
+    ).bind(
+      code,
+      params.hostSub,
+      params.status,
+      params.passcodeHash,
+      params.passcodeSalt,
+      params.wrappedPartyKey,
+      params.configPayload,
+      params.configIv,
+      params.now,
+      params.now,
+    ),
+    env.DB.prepare(
+      `INSERT INTO members (
+        party_code, member_id, is_host, is_active, auth_mode, auth_key,
+        profile_payload, profile_iv, joined_at
+      ) VALUES (?, ?, 1, 1, 'google', ?, ?, ?, ?)`,
+    ).bind(
+      code,
+      params.hostMemberId,
+      authKey,
+      params.hostProfilePayload,
+      params.hostProfileIv,
+      params.now,
+    ),
+  ]);
+
+  return {
+    party_code: code,
+    host_sub: params.hostSub,
+    status: params.status,
+    passcode_hash: params.passcodeHash,
+    passcode_salt: params.passcodeSalt,
+    wrapped_party_key: params.wrappedPartyKey,
+    encryption_version: 1,
+    member_count: 1,
+    config_payload: params.configPayload,
+    config_iv: params.configIv,
+    created_at: params.now,
+    updated_at: params.now,
+    expires_at: '',
+    is_deleted: 0,
+  };
+}
+
+export async function loadEncryptedPartyEnvelope(
+  env: Env,
+  partyRow: PartyDbRow,
+  callerAuthKey?: string | null,
+): Promise<EncryptedPartyEnvelope> {
+  const code = partyRow.party_code;
+  const [membersRes, availRes, expensesRes, settlementsRes] = await env.DB.batch([
+    env.DB.prepare('SELECT * FROM members WHERE party_code = ? ORDER BY joined_at ASC').bind(code),
+    env.DB.prepare('SELECT * FROM availability WHERE party_code = ?').bind(code),
+    env.DB.prepare('SELECT * FROM expenses WHERE party_code = ? ORDER BY created_at ASC').bind(code),
+    env.DB.prepare('SELECT * FROM settlements WHERE party_code = ? ORDER BY sort_order ASC').bind(
+      code,
+    ),
+  ]);
+
+  const memberRows = (membersRes?.results ?? []) as unknown as MemberDbRow[];
+  const isHost = Boolean(callerAuthKey && callerAuthKey === `google:${partyRow.host_sub}`);
+
+  let currentMemberId: string | null = null;
+  if (callerAuthKey) {
+    const matched = memberRows.find((r) => Boolean(r.is_active) && r.auth_key === callerAuthKey);
+    if (matched) {
+      currentMemberId = matched.member_id;
+    } else if (isHost) {
+      const hostMember = memberRows.find((r) => Boolean(r.is_host) && Boolean(r.is_active));
+      if (hostMember) currentMemberId = hostMember.member_id;
+    }
+  }
+
+  const members: EncryptedMemberWire[] = memberRows.map((r) => ({
+    memberId: r.member_id,
+    isHost: Boolean(r.is_host),
+    isActive: Boolean(r.is_active),
+    authMode: r.auth_mode === 'google' ? 'google' : 'guest',
+    profilePayload: r.profile_payload,
+    profileIv: r.profile_iv,
+    joinedAt: r.joined_at,
+  }));
+
+  const availRows = (availRes?.results ?? []) as unknown as AvailabilityDbRow[];
+  const availability: EncryptedAvailabilityWire[] = availRows.map((r) => ({
+    memberId: r.member_id,
+    datesPayload: r.dates_payload,
+    datesIv: r.dates_iv,
+    updatedAt: r.updated_at,
+  }));
+
+  const expenseRows = (expensesRes?.results ?? []) as unknown as ExpenseDbRow[];
+  const expenses: EncryptedExpenseWire[] = expenseRows.map((r) => ({
+    expenseId: r.expense_id,
+    receiptId: r.receipt_id ?? '',
+    expensePayload: r.expense_payload,
+    expenseIv: r.expense_iv,
+    isDeleted: Boolean(r.is_deleted),
+    createdAt: r.created_at,
+    updatedAt: r.updated_at,
+  }));
+
+  const settlementRows = (settlementsRes?.results ?? []) as unknown as SettlementDbRow[];
+  const settlements: EncryptedSettlementWire[] = settlementRows.map((r) => ({
+    settlementId: r.settlement_id,
+    status: r.status || 'pending',
+    settlementPayload: r.settlement_payload,
+    settlementIv: r.settlement_iv,
+    updatedAt: r.updated_at,
+  }));
+
+  return {
+    encryptionVersion: 1,
+    partyCode: partyRow.party_code,
+    isHost,
+    hasPasscode: Boolean(partyRow.passcode_hash),
+    passcodeSalt: partyRow.passcode_salt,
+    wrappedPartyKey: partyRow.wrapped_party_key,
+    status: partyRow.status,
+    currentMemberId,
+    configPayload: partyRow.config_payload,
+    configIv: partyRow.config_iv,
+    createdAt: partyRow.created_at,
+    updatedAt: partyRow.updated_at,
+    members,
+    availability,
+    expenses,
+    settlements,
+  };
+}
+
+export async function updateEncryptedPartyInDb(
+  env: Env,
+  partyCode: string,
+  updates: {
+    status: PartyStatus;
+    configPayload: string;
+    configIv: string;
+    updatedAt: string;
+    passcodeUpdate?: {
+      passcodeHash: string;
+      passcodeSalt: string;
+      wrappedPartyKey: string;
+    };
+  },
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  if (updates.passcodeUpdate) {
+    await env.DB.prepare(
+      `UPDATE parties
+       SET status = ?, passcode_hash = ?, passcode_salt = ?, wrapped_party_key = ?,
+           config_payload = ?, config_iv = ?, updated_at = ?
+       WHERE party_code = ? AND is_deleted = 0`,
+    )
+      .bind(
+        updates.status,
+        updates.passcodeUpdate.passcodeHash,
+        updates.passcodeUpdate.passcodeSalt,
+        updates.passcodeUpdate.wrappedPartyKey,
+        updates.configPayload,
+        updates.configIv,
+        updates.updatedAt,
+        code,
+      )
+      .run();
+  } else {
+    await env.DB.prepare(
+      `UPDATE parties
+       SET status = ?, config_payload = ?, config_iv = ?, updated_at = ?
+       WHERE party_code = ? AND is_deleted = 0`,
+    )
+      .bind(updates.status, updates.configPayload, updates.configIv, updates.updatedAt, code)
+      .run();
+  }
+}
+
+export async function addEncryptedMemberInDb(
+  env: Env,
+  partyCode: string,
+  params: {
+    memberId: string;
+    authMode: AuthMode;
+    authKey: string;
+    profilePayload: string;
+    profileIv: string;
+    joinedAt: string;
+  },
+  nextActiveCount: number,
+  now: string,
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  await env.DB.batch([
+    env.DB.prepare(
+      `INSERT INTO members (
+        party_code, member_id, is_host, is_active, auth_mode, auth_key,
+        profile_payload, profile_iv, joined_at
+      ) VALUES (?, ?, 0, 1, ?, ?, ?, ?, ?)`,
+    ).bind(
+      code,
+      params.memberId,
+      params.authMode,
+      params.authKey,
+      params.profilePayload,
+      params.profileIv,
+      params.joinedAt,
+    ),
+    env.DB.prepare(
+      'UPDATE parties SET member_count = ?, updated_at = ? WHERE party_code = ?',
+    ).bind(nextActiveCount, now, code),
+  ]);
+}
+
+export async function upsertEncryptedAvailabilityInDb(
+  env: Env,
+  partyCode: string,
+  memberId: string,
+  datesPayload: string,
+  datesIv: string,
+  now: string,
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  await env.DB.prepare(
+    `INSERT INTO availability (party_code, member_id, dates_payload, dates_iv, updated_at)
+     VALUES (?, ?, ?, ?, ?)
+     ON CONFLICT(party_code, member_id)
+     DO UPDATE SET dates_payload = excluded.dates_payload, dates_iv = excluded.dates_iv, updated_at = excluded.updated_at`,
+  )
+    .bind(code, memberId, datesPayload, datesIv, now)
+    .run();
+}
+
+export async function createEncryptedExpenseInDb(
+  env: Env,
+  partyCode: string,
+  params: {
+    expenseId: string;
+    receiptId: string;
+    expensePayload: string;
+    expenseIv: string;
+    now: string;
+  },
+  receipt?: {
+    mimeType: 'image/webp' | 'image/jpeg';
+    byteSize: number;
+    dataBase64: string;
+    dataIv: string;
+  },
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const statements: D1PreparedStatement[] = [];
+
+  if (receipt && params.receiptId) {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO receipts (
+          party_code, receipt_id, expense_id, mime_type, byte_size, data_base64,
+          data_iv, uploaded_by_member_id, created_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, '', ?)`,
+      ).bind(
+        code,
+        params.receiptId,
+        params.expenseId,
+        receipt.mimeType,
+        receipt.byteSize,
+        receipt.dataBase64,
+        receipt.dataIv,
+        params.now,
+      ),
+    );
+  }
+
+  statements.push(
+    env.DB.prepare(
+      `INSERT INTO expenses (
+        party_code, expense_id, receipt_id, expense_payload, expense_iv,
+        is_deleted, created_at, updated_at
+      ) VALUES (?, ?, ?, ?, ?, 0, ?, ?)`,
+    ).bind(
+      code,
+      params.expenseId,
+      params.receiptId,
+      params.expensePayload,
+      params.expenseIv,
+      params.now,
+      params.now,
+    ),
+    env.DB.prepare('UPDATE parties SET updated_at = ? WHERE party_code = ?').bind(
+      params.now,
+      code,
+    ),
+  );
+
+  await env.DB.batch(statements);
+}
+
+export async function updateEncryptedExpenseInDb(
+  env: Env,
+  partyCode: string,
+  expenseId: string,
+  expensePayload: string,
+  expenseIv: string,
+  now: string,
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  await env.DB.batch([
+    env.DB.prepare(
+      `UPDATE expenses
+       SET expense_payload = ?, expense_iv = ?, updated_at = ?
+       WHERE party_code = ? AND expense_id = ?`,
+    ).bind(expensePayload, expenseIv, now, code, expenseId),
+    env.DB.prepare('UPDATE parties SET updated_at = ? WHERE party_code = ?').bind(now, code),
+  ]);
+}
+
+export async function replaceEncryptedSettlementsAndLockInDb(
+  env: Env,
+  partyCode: string,
+  records: {
+    settlementId: string;
+    status: SettlementStatus;
+    settlementPayload: string;
+    settlementIv: string;
+  }[],
+  nextStatus: PartyStatus,
+  configPayload: string,
+  configIv: string,
+  now: string,
+): Promise<void> {
+  const code = normalizePartyCode(partyCode);
+  const statements: D1PreparedStatement[] = [
+    env.DB.prepare('DELETE FROM settlements WHERE party_code = ?').bind(code),
+  ];
+
+  records.forEach((r, idx) => {
+    statements.push(
+      env.DB.prepare(
+        `INSERT INTO settlements (
+          party_code, settlement_id, sort_order, status, settlement_payload, settlement_iv, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      ).bind(code, r.settlementId, idx, r.status, r.settlementPayload, r.settlementIv, now),
+    );
+  });
+
+  statements.push(
+    env.DB.prepare(
+      `UPDATE parties
+       SET status = ?, config_payload = ?, config_iv = ?, updated_at = ?
+       WHERE party_code = ? AND is_deleted = 0`,
+    ).bind(nextStatus, configPayload, configIv, now, code),
+  );
+
+  await env.DB.batch(statements);
+}
+
+export async function updateEncryptedSettlementInDb(
+  env: Env,
+  partyRow: PartyDbRow,
+  update: {
+    settlementId: string;
+    status: SettlementStatus;
+    settlementPayload: string;
+    settlementIv: string;
+  },
+  now: string,
+): Promise<PartyDbRow> {
+  const code = partyRow.party_code;
+  await env.DB.prepare(
+    `UPDATE settlements
+     SET status = ?, settlement_payload = ?, settlement_iv = ?, updated_at = ?
+     WHERE party_code = ? AND settlement_id = ?`,
+  )
+    .bind(update.status, update.settlementPayload, update.settlementIv, now, code, update.settlementId)
+    .run();
+
+  const statusesRes = await env.DB.prepare(
+    'SELECT status FROM settlements WHERE party_code = ?',
+  )
+    .bind(code)
+    .all<{ status: SettlementStatus }>();
+  const rows = statusesRes.results ?? [];
+  const allConfirmed = rows.length > 0 && rows.every((r) => r.status === 'confirmed');
+  const desiredPartyStatus: PartyStatus =
+    partyRow.status === 'settling' || partyRow.status === 'settled'
+      ? allConfirmed
+        ? 'settled'
+        : 'settling'
+      : partyRow.status;
+
+  await env.DB.prepare(
+    'UPDATE parties SET status = ?, updated_at = ? WHERE party_code = ?',
+  )
+    .bind(desiredPartyStatus, now, code)
+    .run();
+
+  return {
+    ...partyRow,
+    status: desiredPartyStatus,
     updated_at: now,
   };
 }

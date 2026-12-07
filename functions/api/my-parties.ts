@@ -1,4 +1,4 @@
-import { listHostParties } from './_lib/db';
+import { listHostPartiesMixed } from './_lib/db';
 import { verifyHostIdToken } from './_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from './_lib/types';
 
@@ -9,7 +9,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   try {
-    const mine = await listHostParties(env, host.sub);
+    const mine = await listHostPartiesMixed(env, host.sub);
     return jsonResponse({ parties: mine });
   } catch (err) {
     return serverErrorResponse('GET /api/my-parties', err, 'Failed to load parties');

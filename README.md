@@ -16,9 +16,10 @@ See [docs/ARCHITECTURE_SPEC.md](./docs/ARCHITECTURE_SPEC.md) for the domain math
 - **Part 3 — Settle Up**:
   - **Simplified debt (minimum transfers)** by default, with a toggle for **direct pairwise breakdown**.
   - Interactive `Pending -> Paid -> Confirmed` checklist + one-tap WhatsApp/Telegram summary in **English** or **Traditional Chinese (`繁體中文`)**.
-- **Privacy & Frictionless Joining**:
-  - Host signs in with Google (`openid`, `email`, `profile`) to manage party settings, lock expenses, or delete the party.
-  - Joiners need **no Google login** (name-only + optional party-wide passcode).
+- **Zero-Knowledge E2EE & Frictionless Joining**:
+  - All human-readable party data (titles, names, dates, expenses, receipts, settlements) is encrypted client-side with **AES-256-GCM + AAD**; the encryption key stays in the invite link fragment (`#k=...`) and browser `localStorage`, never sent to the server.
+  - When a party passcode is set, **PBKDF2-SHA256 + HKDF** derives an auth verifier and wraps the party key so members can recover access from any device using just the party code and passcode.
+  - Host signs in with Google (`openid`, `email`, `profile`) to manage party settings, lock expenses, or delete the party; joiners need **no Google login**.
 
 ---
 

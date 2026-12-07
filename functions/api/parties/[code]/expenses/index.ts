@@ -1,29 +1,46 @@
-import type { Expense, ReceiptChunkPayload } from '../../../../../shared/types';
+import type {
+  EncryptedExpenseWire,
+  Expense,
+  ReceiptChunkPayload,
+} from '../../../../../shared/types';
 import { generateId } from '../../../_lib/crypto';
-import { createExpenseInDb, requirePartyAccess } from '../../../_lib/db';
+import {
+  createEncryptedExpenseInDb,
+  createExpenseInDb,
+  requirePartyAccess,
+} from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import {
+  isValidCiphertextField,
+  isValidRecordId,
   MAX_ITEM_LEN,
   MAX_NOTE_LEN,
   MAX_SPLIT_MEMBERS,
   sanitizeSpreadsheetText,
   validateBaseAmountMinor,
   validateCurrencyCode,
+  validateEncryptedReceiptPayload,
   validateNumericString,
   validateReceiptPayload,
 } from '../../../_lib/validation';
 
 interface CreateExpenseBody {
-  item: unknown;
-  paidByMemberId: unknown;
-  originalAmount: unknown;
-  currency: unknown;
+  // E2EE fields
+  expenseId?: unknown;
+  receiptId?: unknown;
+  expensePayload?: unknown;
+  expenseIv?: unknown;
+  // Legacy / shared fields
+  item?: unknown;
+  paidByMemberId?: unknown;
+  originalAmount?: unknown;
+  currency?: unknown;
   fxRate?: unknown;
-  baseAmountMinor: unknown;
-  splitMemberIds: unknown;
+  baseAmountMinor?: unknown;
+  splitMemberIds?: unknown;
   note?: unknown;
   createdByMemberId?: unknown;
-  receipt?: ReceiptChunkPayload;
+  receipt?: unknown;
 }
 
 export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, params }) => {
@@ -42,6 +59,67 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     return errorResponse('Invalid JSON body', 400);
   }
 
+  if (access.party.encryption_version === 1) {
+    if (!isValidRecordId(body.expenseId, 'exp')) {
+      return errorResponse('Valid expenseId is required', 400);
+    }
+    if (!isValidCiphertextField(body.expensePayload, body.expenseIv, 16_384)) {
+      return errorResponse('Valid encrypted expensePayload and expenseIv are required', 400);
+    }
+
+    let receiptId = '';
+    let validatedEncryptedReceipt:
+      | { mimeType: 'image/webp' | 'image/jpeg'; byteSize: number; dataBase64: string; dataIv: string }
+      | undefined;
+
+    if (body.receipt !== undefined) {
+      if (!isValidRecordId(body.receiptId, 'rcp')) {
+        return errorResponse('Valid receiptId is required when receipt is attached', 400);
+      }
+      const check = validateEncryptedReceiptPayload(body.receipt);
+      if (!check.ok) {
+        return errorResponse(check.error, check.status);
+      }
+      receiptId = body.receiptId;
+      validatedEncryptedReceipt = {
+        mimeType: check.mimeType,
+        byteSize: check.byteSize,
+        dataBase64: check.dataBase64,
+        dataIv: check.dataIv,
+      };
+    }
+
+    try {
+      const now = new Date().toISOString();
+      await createEncryptedExpenseInDb(
+        env,
+        access.party.party_code,
+        {
+          expenseId: body.expenseId,
+          receiptId,
+          expensePayload: body.expensePayload as string,
+          expenseIv: body.expenseIv as string,
+          now,
+        },
+        validatedEncryptedReceipt,
+      );
+
+      const encryptedExpense: EncryptedExpenseWire = {
+        expenseId: body.expenseId,
+        receiptId,
+        expensePayload: body.expensePayload as string,
+        expenseIv: body.expenseIv as string,
+        isDeleted: false,
+        createdAt: now,
+        updatedAt: now,
+      };
+      return jsonResponse({ encryptedExpense }, 201);
+    } catch (err) {
+      return serverErrorResponse('POST /api/parties/:code/expenses (e2ee)', err, 'Failed to create expense');
+    }
+  }
+
+  // Legacy plaintext v0 path
   const item = typeof body.item === 'string' ? body.item.trim() : '';
   const paidByMemberId = typeof body.paidByMemberId === 'string' ? body.paidByMemberId.trim() : '';
   if (!item || item.length > MAX_ITEM_LEN) {

@@ -10,6 +10,7 @@ import { formatWhatsAppSummary } from '@shared/summaryFormatter';
 import type { PartyState, SettlementMode, SettlementStatus } from '@shared/types';
 import { useI18n } from '@/i18n';
 import { copyToClipboard } from '@/utils/clipboard';
+import { buildPartyInviteUrl } from '@/services/keyStore';
 
 interface SettleTabProps {
   state: PartyState;
@@ -61,7 +62,7 @@ export function SettleTab({
   const displayTransfers = viewMode === 'simplified' ? simplifiedTransfers : pairwiseTransfers;
 
   const handleCopySummary = async () => {
-    const url = `${window.location.origin}/p/${state.config.partyCode}`;
+    const url = buildPartyInviteUrl(state.config.partyCode);
     const text = formatWhatsAppSummary(state, viewMode, locale, url);
     const ok = await copyToClipboard(text);
     if (ok) onNotify(t('copied'));

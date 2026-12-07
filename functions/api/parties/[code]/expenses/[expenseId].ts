@@ -5,10 +5,12 @@ import {
   parseConfigPayload,
   requirePartyAccess,
   softDeleteExpenseInDb,
+  updateEncryptedExpenseInDb,
   updateExpenseInDb,
 } from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import {
+  isValidCiphertextField,
   MAX_ITEM_LEN,
   MAX_NOTE_LEN,
   MAX_SPLIT_MEMBERS,
@@ -32,13 +34,40 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'expenseId'> = async ({
     return errorResponse('Expenses are locked during settlement', 409);
   }
 
-  let body: Partial<Record<keyof Expense, unknown>>;
+  let body: Partial<Record<keyof Expense | 'expensePayload' | 'expenseIv', unknown>>;
   try {
-    body = (await request.json()) as Partial<Record<keyof Expense, unknown>>;
+    body = (await request.json()) as Partial<
+      Record<keyof Expense | 'expensePayload' | 'expenseIv', unknown>
+    >;
   } catch {
     return errorResponse('Invalid JSON body', 400);
   }
 
+  if (access.party.encryption_version === 1) {
+    if (!isValidCiphertextField(body.expensePayload, body.expenseIv, 16_384)) {
+      return errorResponse('Valid encrypted expensePayload and expenseIv are required', 400);
+    }
+    try {
+      const row = await getExpenseInDb(env, access.party.party_code, expenseId);
+      if (!row) {
+        return errorResponse('Expense not found', 404);
+      }
+      const now = new Date().toISOString();
+      await updateEncryptedExpenseInDb(
+        env,
+        access.party.party_code,
+        expenseId,
+        body.expensePayload as string,
+        body.expenseIv as string,
+        now,
+      );
+      return jsonResponse({ updatedAt: now });
+    } catch (err) {
+      return serverErrorResponse('PATCH /api/parties/:code/expenses/:expenseId (e2ee)', err, 'Failed to update expense');
+    }
+  }
+
+  // Legacy plaintext v0 path
   let nextItem: string | undefined;
   if (body.item !== undefined) {
     if (typeof body.item !== 'string' || !body.item.trim() || body.item.trim().length > MAX_ITEM_LEN) {

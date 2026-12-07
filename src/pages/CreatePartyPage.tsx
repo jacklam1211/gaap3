@@ -7,6 +7,7 @@ import type { DateMode } from '@shared/types';
 import { ConfettiBurst } from '@/components/common/ConfettiBurst';
 import { useI18n } from '@/i18n';
 import { apiClient, IS_MOCK_MODE, savePasscode } from '@/services/apiClient';
+import { buildPartyInviteUrl } from '@/services/keyStore';
 import type { HostAuthSession } from '@/services/googleDrive';
 import { copyToClipboard } from '@/utils/clipboard';
 
@@ -51,7 +52,7 @@ export function CreatePartyPage({
 
   useEffect(() => {
     if (!createdCode) return;
-    const inviteUrl = `${window.location.origin}/p/${createdCode}`;
+    const inviteUrl = buildPartyInviteUrl(createdCode);
     QRCode.toDataURL(inviteUrl, {
       width: 220,
       margin: 2,
@@ -91,7 +92,7 @@ export function CreatePartyPage({
   };
 
   if (createdCode) {
-    const inviteUrl = `${window.location.origin}/p/${createdCode}`;
+    const inviteUrl = buildPartyInviteUrl(createdCode);
     return (
       <main className="mx-auto max-w-xl px-4 py-8">
         <div className="summer-card relative overflow-hidden rounded-3xl p-6 text-center space-y-5">

@@ -3,17 +3,20 @@ import { hashPasscode } from '../../_lib/crypto';
 import {
   deletePartyInDb,
   getPartyByCode,
+  loadEncryptedPartyEnvelope,
   loadPartyState,
   parseConfigPayload,
   requirePartyAccess,
   resolveCallerIdentity,
   sanitizePartyStateForClient,
+  updateEncryptedPartyInDb,
   updatePartyInDb,
 } from '../../_lib/db';
 import { verifyHostIdToken } from '../../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../_lib/types';
 import {
   isValidCalendarDate,
+  isValidCiphertextField,
   MAX_DESCRIPTION_LEN,
   MAX_PASSCODE_LEN,
   MAX_TITLE_LEN,
@@ -29,6 +32,10 @@ export const onRequestGet: PagesFunction<Env, 'code'> = async ({ request, env, p
 
   try {
     const caller = await resolveCallerIdentity(request, env);
+    if (access.party.encryption_version === 1) {
+      const encrypted = await loadEncryptedPartyEnvelope(env, access.party, caller?.authKey);
+      return jsonResponse({ encrypted });
+    }
     const state = await loadPartyState(env, access.party, caller?.authKey);
     return jsonResponse({ state: sanitizePartyStateForClient(state, caller?.authKey) });
   } catch (err) {
@@ -37,6 +44,14 @@ export const onRequestGet: PagesFunction<Env, 'code'> = async ({ request, env, p
 };
 
 interface PatchPartyBody {
+  // E2EE fields
+  configPayload?: string;
+  configIv?: string;
+  clearPasscode?: boolean;
+  passcodeVerifier?: string;
+  passcodeSalt?: string;
+  wrappedPartyKey?: string;
+  // Shared / legacy fields
   title?: string;
   description?: string;
   status?: PartyStatus;
@@ -68,6 +83,68 @@ export const onRequestPatch: PagesFunction<Env, 'code'> = async ({ request, env,
     return errorResponse('Invalid JSON body', 400);
   }
 
+  if (party.encryption_version === 1) {
+    const nextStatus = body.status ?? party.status;
+    if (!VALID_PARTY_STATUSES.has(nextStatus)) {
+      return errorResponse('Invalid party status', 400);
+    }
+    if (!isValidCiphertextField(body.configPayload, body.configIv, 16_384)) {
+      return errorResponse('Valid encrypted configPayload and configIv are required', 400);
+    }
+
+    let passcodeUpdate:
+      | { passcodeHash: string; passcodeSalt: string; wrappedPartyKey: string }
+      | undefined;
+    if (body.clearPasscode === true) {
+      passcodeUpdate = { passcodeHash: '', passcodeSalt: '', wrappedPartyKey: '' };
+    } else if (typeof body.passcodeVerifier === 'string' && body.passcodeVerifier.trim()) {
+      const verifier = body.passcodeVerifier.trim();
+      const salt = typeof body.passcodeSalt === 'string' ? body.passcodeSalt.trim() : '';
+      const wrapped = typeof body.wrappedPartyKey === 'string' ? body.wrappedPartyKey.trim() : '';
+      if (
+        verifier.length > 256 ||
+        !salt ||
+        salt.length > 64 ||
+        !wrapped ||
+        wrapped.length > 512
+      ) {
+        return errorResponse('Invalid passcode wrapping fields', 400);
+      }
+      passcodeUpdate = {
+        passcodeHash: await hashPasscode(verifier),
+        passcodeSalt: salt,
+        wrappedPartyKey: wrapped,
+      };
+    }
+
+    try {
+      const now = new Date().toISOString();
+      await updateEncryptedPartyInDb(env, party.party_code, {
+        status: nextStatus,
+        configPayload: body.configPayload!,
+        configIv: body.configIv!,
+        updatedAt: now,
+        passcodeUpdate,
+      });
+
+      const updatedPartyRow = {
+        ...party,
+        status: nextStatus,
+        passcode_hash: passcodeUpdate ? passcodeUpdate.passcodeHash : party.passcode_hash,
+        passcode_salt: passcodeUpdate ? passcodeUpdate.passcodeSalt : party.passcode_salt,
+        wrapped_party_key: passcodeUpdate ? passcodeUpdate.wrappedPartyKey : party.wrapped_party_key,
+        config_payload: body.configPayload!,
+        config_iv: body.configIv!,
+        updated_at: now,
+      };
+      const encrypted = await loadEncryptedPartyEnvelope(env, updatedPartyRow, `google:${host.sub}`);
+      return jsonResponse({ encrypted });
+    } catch (err) {
+      return serverErrorResponse('PATCH /api/parties/:code (e2ee)', err, 'Failed to update party');
+    }
+  }
+
+  // Legacy plaintext v0 path
   if (body.title !== undefined) {
     if (typeof body.title !== 'string' || !body.title.trim()) {
       return errorResponse('Title cannot be empty', 400);

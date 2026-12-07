@@ -8,6 +8,7 @@ import {
 import type { ContinuousRangeStat, PartyState } from '@shared/types';
 import { useI18n } from '@/i18n';
 import { downloadPartyIcs } from '@/utils/icsExport';
+import { buildPartyInviteUrl } from '@/services/keyStore';
 
 interface DatesTabProps {
   state: PartyState;
@@ -203,7 +204,7 @@ export function DatesTab({
   };
 
   const handleExportIcs = () => {
-    const url = `${window.location.origin}/p/${config.partyCode}`;
+    const url = buildPartyInviteUrl(config.partyCode);
     downloadPartyIcs(config, url);
   };
 

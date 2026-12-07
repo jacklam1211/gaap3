@@ -1,8 +1,20 @@
 import { describe, expect, it } from 'vitest';
+import {
+  buildAad,
+  decryptJson,
+  derivePasscodeKeys,
+  encryptJson,
+  generatePartyKey,
+  generatePasscodeSalt,
+  wrapPartyKey,
+} from '../../../../shared/e2ee';
 import type { Expense, Member, PartyConfig, SettlementRecord } from '../../../../shared/types';
 import { hashPasscode } from '../crypto';
 import {
+  addEncryptedMemberInDb,
   addMemberInDb,
+  createEncryptedExpenseInDb,
+  createEncryptedPartyInDb,
   createExpenseInDb,
   createPartyInDb,
   deactivateMemberInDb,
@@ -14,12 +26,16 @@ import {
   hydrateExpenseRow,
   hydrateSettlementRow,
   listHostParties,
+  loadEncryptedPartyEnvelope,
   loadPartyState,
   partyCodeExists,
+  replaceEncryptedSettlementsAndLockInDb,
   replaceSettlementsAndLockInDb,
   requirePartyAccess,
   softDeleteExpenseInDb,
+  updateEncryptedSettlementInDb,
   updateSettlementInDb,
+  upsertEncryptedAvailabilityInDb,
   upsertAvailabilityInDb,
   type AvailabilityDbRow,
   type ExpenseDbRow,
@@ -56,22 +72,40 @@ function createMockD1Database(): D1Database {
       return { results: matched, changes: 0 };
     }
     if (sql.startsWith('INSERT INTO parties')) {
-      const row: PartyDbRow = {
-        party_code: String(args[0]),
-        host_sub: String(args[1]),
-        status: args[2] as PartyDbRow['status'],
-        passcode_hash: String(args[3]),
-        passcode_salt: '',
-        wrapped_party_key: '',
-        encryption_version: 0,
-        member_count: 1,
-        config_payload: String(args[4]),
-        config_iv: '',
-        created_at: String(args[5]),
-        updated_at: String(args[6]),
-        expires_at: '',
-        is_deleted: 0,
-      };
+      const isEncrypted = args.length >= 10;
+      const row: PartyDbRow = isEncrypted
+        ? {
+            party_code: String(args[0]),
+            host_sub: String(args[1]),
+            status: args[2] as PartyDbRow['status'],
+            passcode_hash: String(args[3]),
+            passcode_salt: String(args[4]),
+            wrapped_party_key: String(args[5]),
+            encryption_version: 1,
+            member_count: 1,
+            config_payload: String(args[6]),
+            config_iv: String(args[7]),
+            created_at: String(args[8]),
+            updated_at: String(args[9]),
+            expires_at: '',
+            is_deleted: 0,
+          }
+        : {
+            party_code: String(args[0]),
+            host_sub: String(args[1]),
+            status: args[2] as PartyDbRow['status'],
+            passcode_hash: String(args[3]),
+            passcode_salt: '',
+            wrapped_party_key: '',
+            encryption_version: 0,
+            member_count: 1,
+            config_payload: String(args[4]),
+            config_iv: '',
+            created_at: String(args[5]),
+            updated_at: String(args[6]),
+            expires_at: '',
+            is_deleted: 0,
+          };
       parties.set(row.party_code, row);
       return { results: [], changes: 1 };
     }
@@ -80,6 +114,16 @@ function createMockD1Database(): D1Database {
       if (row) {
         row.member_count = Number(args[0]);
         row.updated_at = String(args[1]);
+      }
+      return { results: [], changes: row ? 1 : 0 };
+    }
+    if (sql.startsWith('UPDATE parties SET status = ?, config_payload = ?, config_iv = ?,')) {
+      const row = parties.get(String(args[4]));
+      if (row) {
+        row.status = args[0] as PartyDbRow['status'];
+        row.config_payload = String(args[1]);
+        row.config_iv = String(args[2]);
+        row.updated_at = String(args[3]);
       }
       return { results: [], changes: row ? 1 : 0 };
     }
@@ -101,6 +145,14 @@ function createMockD1Database(): D1Database {
       }
       return { results: [], changes: row ? 1 : 0 };
     }
+    if (sql.startsWith('UPDATE parties SET status = ?, updated_at = ?')) {
+      const row = parties.get(String(args[2]));
+      if (row) {
+        row.status = args[0] as PartyDbRow['status'];
+        row.updated_at = String(args[1]);
+      }
+      return { results: [], changes: row ? 1 : 0 };
+    }
     if (sql.startsWith('UPDATE parties SET updated_at = ?')) {
       const row = parties.get(String(args[1]));
       if (row) row.updated_at = String(args[0]);
@@ -112,6 +164,7 @@ function createMockD1Database(): D1Database {
     }
 
     if (sql.startsWith('INSERT INTO members') && sql.includes("'google'")) {
+      const isEncrypted = args.length >= 6;
       members.push({
         party_code: String(args[0]),
         member_id: String(args[1]),
@@ -120,8 +173,22 @@ function createMockD1Database(): D1Database {
         auth_mode: 'google',
         auth_key: String(args[2]),
         profile_payload: String(args[3]),
-        profile_iv: '',
-        joined_at: String(args[4]),
+        profile_iv: isEncrypted ? String(args[4]) : '',
+        joined_at: String(isEncrypted ? args[5] : args[4]),
+      });
+      return { results: [], changes: 1 };
+    }
+    if (sql.startsWith('INSERT INTO members') && sql.includes('VALUES (?, ?, 0, 1,')) {
+      members.push({
+        party_code: String(args[0]),
+        member_id: String(args[1]),
+        is_host: 0,
+        is_active: 1,
+        auth_mode: args[2] as MemberDbRow['auth_mode'],
+        auth_key: String(args[3]),
+        profile_payload: String(args[4]),
+        profile_iv: String(args[5]),
+        joined_at: String(args[6]),
       });
       return { results: [], changes: 1 };
     }
@@ -170,17 +237,22 @@ function createMockD1Database(): D1Database {
     if (sql.startsWith('INSERT INTO availability')) {
       const code = String(args[0]);
       const memberId = String(args[1]);
+      const isEncrypted = args.length >= 5;
+      const datesPayload = String(args[2]);
+      const datesIv = isEncrypted ? String(args[3]) : '';
+      const updatedAt = String(isEncrypted ? args[4] : args[3]);
       const existing = availability.find((a) => a.party_code === code && a.member_id === memberId);
       if (existing) {
-        existing.dates_payload = String(args[2]);
-        existing.updated_at = String(args[3]);
+        existing.dates_payload = datesPayload;
+        existing.dates_iv = datesIv;
+        existing.updated_at = updatedAt;
       } else {
         availability.push({
           party_code: code,
           member_id: memberId,
-          dates_payload: String(args[2]),
-          dates_iv: '',
-          updated_at: String(args[3]),
+          dates_payload: datesPayload,
+          dates_iv: datesIv,
+          updated_at: updatedAt,
         });
       }
       return { results: [], changes: 1 };
@@ -197,6 +269,7 @@ function createMockD1Database(): D1Database {
     }
 
     if (sql.startsWith('INSERT INTO receipts')) {
+      const isEncrypted = sql.includes("?, '', ?)");
       receipts.push({
         party_code: String(args[0]),
         receipt_id: String(args[1]),
@@ -204,8 +277,8 @@ function createMockD1Database(): D1Database {
         mime_type: args[3] as ReceiptDbRow['mime_type'],
         byte_size: Number(args[4]),
         data_base64: String(args[5]),
-        data_iv: '',
-        uploaded_by_member_id: String(args[6]),
+        data_iv: isEncrypted ? String(args[6]) : '',
+        uploaded_by_member_id: isEncrypted ? '' : String(args[6]),
         created_at: String(args[7]),
       });
       return { results: [], changes: 1 };
@@ -225,15 +298,16 @@ function createMockD1Database(): D1Database {
     }
 
     if (sql.startsWith('INSERT INTO expenses')) {
+      const isEncrypted = args.length >= 8;
       expenses.push({
         party_code: String(args[0]),
         expense_id: String(args[1]),
         receipt_id: String(args[2]),
         expense_payload: String(args[3]),
-        expense_iv: '',
-        is_deleted: Number(args[4]),
-        created_at: String(args[5]),
-        updated_at: String(args[6]),
+        expense_iv: isEncrypted ? String(args[4]) : '',
+        is_deleted: Number(isEncrypted ? args[5] : args[4]),
+        created_at: String(isEncrypted ? args[6] : args[5]),
+        updated_at: String(isEncrypted ? args[7] : args[6]),
       });
       return { results: [], changes: 1 };
     }
@@ -277,14 +351,15 @@ function createMockD1Database(): D1Database {
       return { results: [], changes: 0 };
     }
     if (sql.startsWith('INSERT INTO settlements')) {
+      const isEncrypted = args.length >= 7;
       settlements.push({
         party_code: String(args[0]),
         settlement_id: String(args[1]),
         sort_order: Number(args[2]),
         status: args[3] as SettlementDbRow['status'],
         settlement_payload: String(args[4]),
-        settlement_iv: '',
-        updated_at: String(args[5]),
+        settlement_iv: isEncrypted ? String(args[5]) : '',
+        updated_at: String(isEncrypted ? args[6] : args[5]),
       });
       return { results: [], changes: 1 };
     }
@@ -311,13 +386,21 @@ function createMockD1Database(): D1Database {
       };
     }
     if (sql.startsWith('UPDATE settlements SET status = ?')) {
+      const isEncrypted = args.length >= 6;
+      const partyCodeArg = String(isEncrypted ? args[4] : args[3]);
+      const settlementIdArg = String(isEncrypted ? args[5] : args[4]);
       const found = settlements.find(
-        (s) => s.party_code === String(args[3]) && s.settlement_id === String(args[4]),
+        (s) => s.party_code === partyCodeArg && s.settlement_id === settlementIdArg,
       );
       if (found) {
         found.status = args[0] as SettlementDbRow['status'];
         found.settlement_payload = String(args[1]);
-        found.updated_at = String(args[2]);
+        if (isEncrypted) {
+          found.settlement_iv = String(args[2]);
+          found.updated_at = String(args[3]);
+        } else {
+          found.updated_at = String(args[2]);
+        }
       }
       return { results: [], changes: found ? 1 : 0 };
     }
@@ -595,5 +678,252 @@ describe('D1 db helpers', () => {
     expect(await getReceiptById(env, 'BBQ999', 'rcp_1')).toBeNull();
     expect(await getExpenseInDb(env, 'BBQ999', 'exp_1')).toBeNull();
     expect(await getSettlementInDb(env, 'BBQ999', 'stl_1')).toBeNull();
+  });
+
+  it('supports zero-knowledge E2EE (encryption_version = 1) end-to-end without leaking plaintext', async () => {
+    const env = makeEnv();
+    const partyCode = 'E2EE88';
+    const now = '2026-12-05T10:00:00.000Z';
+
+    const { rawBase64Url: partyKeyRaw, key: partyKey } = await generatePartyKey();
+    const salt = generatePasscodeSalt();
+    const { authVerifier, wrapKey } = await derivePasscodeKeys('party-secret', salt, partyCode, 10_000);
+    const wrappedPartyKey = await wrapPartyKey(partyKeyRaw, wrapKey, partyCode);
+    const passcodeHash = await hashPasscode(authVerifier);
+
+    const encConfig = await encryptJson(
+      partyKey,
+      {
+        partyCode,
+        title: 'Secret Hokkaido Trip',
+        description: 'Otaru sushi',
+        hostSub: 'host_e2ee_sub',
+        hostMemberId: 'mem_host_1',
+        status: 'planning',
+        dateMode: 'single',
+        candidateStartDate: '2026-12-20',
+        candidateEndDate: '2026-12-25',
+        targetDurationDays: 0,
+        confirmedStartDate: '',
+        confirmedEndDate: '',
+        baseCurrency: 'HKD',
+        settlementMode: 'simplified',
+        createdAt: now,
+        updatedAt: now,
+        hostName: 'Alex',
+        hostEmail: 'alex@example.com',
+      },
+      buildAad(partyCode, 'config'),
+    );
+    const encHostProfile = await encryptJson(
+      partyKey,
+      { displayName: 'Alex', avatarColor: '#FF6B4A' },
+      buildAad(partyCode, 'member', 'mem_host_1'),
+    );
+
+    const partyRow = await createEncryptedPartyInDb(env, {
+      partyCode,
+      hostSub: 'host_e2ee_sub',
+      hostMemberId: 'mem_host_1',
+      status: 'planning',
+      passcodeHash,
+      passcodeSalt: salt,
+      wrappedPartyKey,
+      configPayload: encConfig.payload,
+      configIv: encConfig.iv,
+      hostProfilePayload: encHostProfile.payload,
+      hostProfileIv: encHostProfile.iv,
+      now,
+    });
+
+    expect(partyRow.encryption_version).toBe(1);
+    expect(partyRow.config_payload).not.toContain('Hokkaido');
+
+    // Challenge returns 401 with passcodeSalt & encryptionVersion=1 and zero plaintext title/hostName
+    const denied = await requirePartyAccess(
+      new Request('https://example.com/api/parties/E2EE88'),
+      env,
+      partyCode,
+    );
+    expect('challenge' in denied).toBe(true);
+    if ('challenge' in denied) {
+      expect(denied.challenge.status).toBe(401);
+      const body = (await denied.challenge.json()) as {
+        requiresPasscode: boolean;
+        title: string;
+        hostName: string;
+        encryptionVersion: number;
+        passcodeSalt: string;
+      };
+      expect(body).toEqual({
+        requiresPasscode: true,
+        title: '',
+        hostName: '',
+        partyCode,
+        encryptionVersion: 1,
+        passcodeSalt: salt,
+      });
+    }
+
+    const granted = await requirePartyAccess(
+      new Request('https://example.com/api/parties/E2EE88', {
+        headers: { 'X-Party-Passcode': authVerifier },
+      }),
+      env,
+      partyCode,
+    );
+    expect('party' in granted).toBe(true);
+
+    const encGuestProfile = await encryptJson(
+      partyKey,
+      { displayName: 'Bella', avatarColor: '#3B82F6' },
+      buildAad(partyCode, 'member', 'mem_guest_1'),
+    );
+    await addEncryptedMemberInDb(
+      env,
+      partyCode,
+      {
+        memberId: 'mem_guest_1',
+        authMode: 'guest',
+        authKey: 'guest:bella_hash',
+        profilePayload: encGuestProfile.payload,
+        profileIv: encGuestProfile.iv,
+        joinedAt: '2026-12-05T10:05:00.000Z',
+      },
+      2,
+      '2026-12-05T10:05:00.000Z',
+    );
+
+    const encDates = await encryptJson(
+      partyKey,
+      ['2026-12-21', '2026-12-22'],
+      buildAad(partyCode, 'availability', 'mem_guest_1'),
+    );
+    await upsertEncryptedAvailabilityInDb(
+      env,
+      partyCode,
+      'mem_guest_1',
+      encDates.payload,
+      encDates.iv,
+      '2026-12-05T10:06:00.000Z',
+    );
+
+    const encExp = await encryptJson(
+      partyKey,
+      {
+        item: 'Uni Don',
+        paidByMemberId: 'mem_host_1',
+        originalAmount: '6000',
+        currency: 'JPY',
+        fxRate: '0.05',
+        baseAmountMinor: 30000,
+        splitMemberIds: ['mem_host_1', 'mem_guest_1'],
+        note: '',
+        createdByMemberId: 'mem_host_1',
+      },
+      buildAad(partyCode, 'expense', 'exp_e2ee_1'),
+    );
+    await createEncryptedExpenseInDb(
+      env,
+      partyCode,
+      {
+        expenseId: 'exp_e2ee_1',
+        receiptId: 'rcp_e2ee_1',
+        expensePayload: encExp.payload,
+        expenseIv: encExp.iv,
+        now: '2026-12-05T10:10:00.000Z',
+      },
+      {
+        mimeType: 'image/webp',
+        byteSize: 12,
+        dataBase64: 'QUJDRA==',
+        dataIv: 'iv_receipt_1',
+      },
+    );
+
+    const receiptRow = await getReceiptById(env, partyCode, 'rcp_e2ee_1');
+    expect(receiptRow?.data_iv).toBe('iv_receipt_1');
+    expect(receiptRow?.data_base64).toBe('QUJDRA==');
+
+    const envelope = await loadEncryptedPartyEnvelope(env, partyRow, 'guest:bella_hash');
+    expect(envelope.currentMemberId).toBe('mem_guest_1');
+    expect(envelope.isHost).toBe(false);
+    expect(envelope.wrappedPartyKey).toBe(wrappedPartyKey);
+    expect(envelope.members).toHaveLength(2);
+    expect(envelope.availability).toHaveLength(1);
+    expect(envelope.expenses).toHaveLength(1);
+
+    // Finalize settlements, then confirm and verify config_payload / config_iv stay untouched
+    const encSettlingCfg = await encryptJson(
+      partyKey,
+      { title: 'Secret Hokkaido Trip', status: 'settling' },
+      buildAad(partyCode, 'config'),
+    );
+    const encStl = await encryptJson(
+      partyKey,
+      {
+        fromMemberId: 'mem_guest_1',
+        toMemberId: 'mem_host_1',
+        amountMinor: 15000,
+        mode: 'simplified',
+        markedByMemberId: '',
+        markedAt: '',
+        note: '',
+      },
+      buildAad(partyCode, 'settlement', 'stl_e2ee_1'),
+    );
+    await replaceEncryptedSettlementsAndLockInDb(
+      env,
+      partyCode,
+      [
+        {
+          settlementId: 'stl_e2ee_1',
+          status: 'pending',
+          settlementPayload: encStl.payload,
+          settlementIv: encStl.iv,
+        },
+      ],
+      'settling',
+      encSettlingCfg.payload,
+      encSettlingCfg.iv,
+      '2026-12-05T11:00:00.000Z',
+    );
+
+    const settlingRow = (await getPartyByCode(env, partyCode))!;
+    const encStlConfirmed = await encryptJson(
+      partyKey,
+      {
+        fromMemberId: 'mem_guest_1',
+        toMemberId: 'mem_host_1',
+        amountMinor: 15000,
+        mode: 'simplified',
+        markedByMemberId: 'mem_host_1',
+        markedAt: '2026-12-05T12:00:00.000Z',
+        note: '',
+      },
+      buildAad(partyCode, 'settlement', 'stl_e2ee_1'),
+    );
+    const updatedRow = await updateEncryptedSettlementInDb(
+      env,
+      settlingRow,
+      {
+        settlementId: 'stl_e2ee_1',
+        status: 'confirmed',
+        settlementPayload: encStlConfirmed.payload,
+        settlementIv: encStlConfirmed.iv,
+      },
+      '2026-12-05T12:00:00.000Z',
+    );
+
+    expect(updatedRow.status).toBe('settled');
+    expect(updatedRow.config_payload).toBe(encSettlingCfg.payload);
+    expect(updatedRow.config_iv).toBe(encSettlingCfg.iv);
+
+    const decryptedCfg = await decryptJson<{ title: string }>(
+      partyKey,
+      { payload: updatedRow.config_payload, iv: updatedRow.config_iv },
+      buildAad(partyCode, 'config'),
+    );
+    expect(decryptedCfg.title).toBe('Secret Hokkaido Trip');
   });
 });
