@@ -1,0 +1,18 @@
+#!/usr/bin/env sh
+set -e
+
+# Preserve global Vault Radar secret-scanning hook when installed
+if [ -x /opt/vault-radar/hooks/pre-commit ]; then
+  /opt/vault-radar/hooks/pre-commit "$@"
+fi
+
+echo "▶ [pre-commit] 1/3 Building (typecheck + vite build)..."
+npm run build
+
+echo "▶ [pre-commit] 2/3 Running unit tests (vitest)..."
+npm test
+
+echo "▶ [pre-commit] 3/3 Running Playwright E2E smoke tests..."
+npm run test:e2e
+
+echo "✓ [pre-commit] All checks passed!"
