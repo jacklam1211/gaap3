@@ -19,3 +19,12 @@ export function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<
 export function errorResponse(message: string, status = 400, extra?: Record<string, unknown>): Response {
   return jsonResponse({ error: message, ...extra }, status);
 }
+
+export function serverErrorResponse(
+  context: string,
+  err: unknown,
+  publicMessage: string,
+): Response {
+  console.error(`[${context}]`, err);
+  return errorResponse(publicMessage, 500);
+}

@@ -322,6 +322,28 @@ export function createDemoHostSession(): HostAuthSession {
   };
 }
 
+function sanitizeMockPartyState(
+  party: PartyState,
+  callerAuthKey?: string | null,
+  currentMemberId?: string | null,
+): PartyState {
+  const isHost = Boolean(
+    callerAuthKey &&
+      party.config.hostSub &&
+      callerAuthKey === `google:${party.config.hostSub}`,
+  );
+  return {
+    ...party,
+    isHost,
+    spreadsheetId: isHost ? party.spreadsheetId : '',
+    ...(currentMemberId !== undefined ? { currentMemberId } : {}),
+    config: {
+      ...party.config,
+      hostSub: isHost ? party.config.hostSub : '',
+    },
+  };
+}
+
 export const mockStore = {
   getConfig(): PublicConfig {
     return {
@@ -455,7 +477,10 @@ export const mockStore = {
       db.passcodes[partyCode] = input.passcode.trim();
     }
     saveDb(db);
-    return { partyCode, state: { ...state, currentMemberId: hostMemberId } };
+    return {
+      partyCode,
+      state: sanitizeMockPartyState(state, `google:${host.sub}`, hostMemberId),
+    };
   },
 
   getParty(code: string, passcode?: string, callerAuthKey?: string): PartyState {
@@ -484,7 +509,7 @@ export const mockStore = {
       );
       if (matched) currentMemberId = matched.memberId;
     }
-    return { ...party, currentMemberId };
+    return sanitizeMockPartyState(party, callerAuthKey, currentMemberId);
   },
 
   patchParty(
@@ -525,7 +550,7 @@ export const mockStore = {
     }
 
     saveDb(db);
-    return party;
+    return sanitizeMockPartyState(party, `google:${party.config.hostSub}`);
   },
 
   deleteParty(code: string, host: HostAuthSession): void {
@@ -665,7 +690,11 @@ export const mockStore = {
     saveDb(db);
     return {
       partyCode,
-      state: { ...restored, currentMemberId: restored.config.hostMemberId },
+      state: sanitizeMockPartyState(
+        restored,
+        `google:${host.sub}`,
+        restored.config.hostMemberId,
+      ),
       codeChanged,
     };
   },
@@ -854,7 +883,7 @@ export const mockStore = {
     party.config.status = party.settlements.length === 0 ? 'settled' : 'settling';
     party.config.updatedAt = new Date().toISOString();
     saveDb(db);
-    return party;
+    return sanitizeMockPartyState(party, `google:${party.config.hostSub}`);
   },
 
   updateSettlementStatus(
@@ -862,6 +891,7 @@ export const mockStore = {
     settlementId: string,
     status: SettlementStatus,
     markedByMemberId: string,
+    callerAuthKey?: string,
   ): PartyState {
     const db = loadDb();
     const party = db.parties[code.toUpperCase()];
@@ -875,6 +905,6 @@ export const mockStore = {
     party.config.status = allConfirmed ? 'settled' : 'settling';
     party.config.updatedAt = now;
     saveDb(db);
-    return party;
+    return sanitizeMockPartyState(party, callerAuthKey);
   },
 };

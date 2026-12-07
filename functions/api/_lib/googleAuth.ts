@@ -218,3 +218,82 @@ export async function verifyHostIdToken(
     name: payload.name ?? payload.email ?? 'Host',
   };
 }
+
+/**
+ * Verifies that the Host's Google Drive access token belongs to the owner of `spreadsheetId`
+ * and matches the signed-in Host email when present.
+ */
+export async function verifyHostOwnsSpreadsheet(
+  driveAccessToken: string,
+  spreadsheetId: string,
+  hostEmail: string,
+): Promise<{ ok: true } | { ok: false; status: number; error: string }> {
+  const res = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}?fields=id,mimeType,owners(me,emailAddress)`,
+    {
+      headers: { Authorization: `Bearer ${driveAccessToken}` },
+    },
+  );
+
+  if (!res.ok) {
+    if (res.status === 401 || res.status === 403) {
+      return {
+        ok: false,
+        status: 403,
+        error: 'Google Drive token does not have access to this spreadsheet',
+      };
+    }
+    if (res.status === 404) {
+      return {
+        ok: false,
+        status: 404,
+        error: 'Spreadsheet not found in Host Google Drive',
+      };
+    }
+    return {
+      ok: false,
+      status: 502,
+      error: 'Failed to verify spreadsheet ownership',
+    };
+  }
+
+  const data = (await res.json()) as {
+    id?: string;
+    mimeType?: string;
+    owners?: { me?: boolean; emailAddress?: string }[];
+  };
+
+  if (
+    data.id !== spreadsheetId ||
+    data.mimeType !== 'application/vnd.google-apps.spreadsheet'
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      error: 'Target file is not a valid Google Spreadsheet',
+    };
+  }
+
+  const meOwner = (data.owners ?? []).find((o) => o.me === true);
+  if (!meOwner) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Only the spreadsheet owner can create a party from this file',
+    };
+  }
+
+  if (
+    hostEmail &&
+    meOwner.emailAddress &&
+    meOwner.emailAddress.toLowerCase() !== hostEmail.toLowerCase()
+  ) {
+    return {
+      ok: false,
+      status: 403,
+      error: 'Google Drive account must match the signed-in Host account',
+    };
+  }
+
+  return { ok: true };
+}

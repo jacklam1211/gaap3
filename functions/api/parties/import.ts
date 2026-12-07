@@ -8,9 +8,11 @@ import {
   listMasterParties,
   loadPartyState,
   type MasterPartyRow,
+  sanitizePartyStateForClient,
   writeConfigObject,
 } from '../_lib/sheets';
-import { errorResponse, jsonResponse, type Env } from '../_lib/types';
+import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../_lib/types';
+import { MAX_PASSCODE_LEN, sanitizeSpreadsheetText } from '../_lib/validation';
 
 interface ImportPartyBody {
   spreadsheetId?: string;
@@ -38,7 +40,17 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return errorResponse('Invalid Google Spreadsheet URL or ID', 400);
   }
 
-  const existing = await listMasterParties(env);
+  const trimmedPasscode = typeof body.passcode === 'string' ? body.passcode.trim() : '';
+  if (trimmedPasscode.length > MAX_PASSCODE_LEN) {
+    return errorResponse(`Passcode must be at most ${MAX_PASSCODE_LEN} characters`, 400);
+  }
+
+  let existing;
+  try {
+    existing = await listMasterParties(env);
+  } catch (err) {
+    return serverErrorResponse('POST /api/parties/import listMaster', err, 'Failed to import spreadsheet');
+  }
   const dup = existing.find((p) => p.spreadsheetId === spreadsheetId);
   if (dup) {
     if (dup.hostSub === host.sub) {
@@ -71,7 +83,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     if (status === 400) {
       return errorResponse('This spreadsheet is not a valid gaap3 party sheet', 400);
     }
-    return errorResponse(err instanceof Error ? err.message : 'Failed to read spreadsheet', 500);
+    return serverErrorResponse('POST /api/parties/import probe', err, 'Failed to read spreadsheet');
   }
 
   const cfgMap = new Map<string, string>();
@@ -80,10 +92,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
 
   const sheetHostSub = (cfgMap.get('hostSub') ?? '').trim();
-  const title = (cfgMap.get('title') ?? '').trim();
-  if (!sheetHostSub || !title) {
+  const rawTitle = (cfgMap.get('title') ?? '').trim();
+  if (!sheetHostSub || !rawTitle) {
     return errorResponse('This spreadsheet is not a valid gaap3 party sheet', 400);
   }
+  const title = sanitizeSpreadsheetText(rawTitle);
+  const hostName = sanitizeSpreadsheetText(host.name);
 
   if (sheetHostSub !== host.sub) {
     return errorResponse('Only the original party Host can import this spreadsheet', 403);
@@ -118,7 +132,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     rawMembers.filter((r) => Boolean(r[0]) && r[5] !== 'false').length,
   );
 
-  const passcodeHash = body.passcode?.trim() ? await hashPasscode(body.passcode) : '';
+  const passcodeHash = trimmedPasscode ? await hashPasscode(trimmedPasscode) : '';
 
   const masterRow: MasterPartyRow = {
     rowIndex: 0,
@@ -126,7 +140,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     spreadsheetId,
     title,
     hostSub: host.sub,
-    hostName: host.name,
+    hostName,
     hostEmail: host.email,
     status,
     dateMode,
@@ -155,7 +169,7 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       spreadsheetId,
       title,
       hostSub: host.sub,
-      hostName: host.name,
+      hostName,
       hostEmail: host.email,
       status,
       dateMode,
@@ -166,12 +180,15 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
       updatedAt: now,
     });
 
-    return jsonResponse({ partyCode, state, codeChanged }, 201);
+    return jsonResponse(
+      { partyCode, state: sanitizePartyStateForClient(state, `google:${host.sub}`), codeChanged },
+      201,
+    );
   } catch (err) {
     const errStatus = (err as { status?: number }).status;
     if (errStatus === 400) {
       return errorResponse('This spreadsheet is not a valid gaap3 party sheet', 400);
     }
-    return errorResponse(err instanceof Error ? err.message : 'Failed to import spreadsheet', 500);
+    return serverErrorResponse('POST /api/parties/import write', err, 'Failed to import spreadsheet');
   }
 };

@@ -1,4 +1,4 @@
-# Let's Party 🎉
+# gaap3 [夾] 🎉
 
 Zero-dollar ($0/month) group gathering planner & expense splitter built with **React + Vite + TypeScript + Tailwind CSS**, **Cloudflare Pages Functions**, and **Google Sheets / Google Drive** as the database.
 
@@ -52,8 +52,8 @@ npm run build
 
 ### 2. Developer Master Spreadsheet
 1. Create a blank Google Sheet in your Drive and rename the first tab to `Parties`.
-2. Add the header row in `A1:M1`:
-   `partyCode | spreadsheetId | title | hostSub | hostName | hostEmail | status | dateMode | baseCurrency | passcodeHash | memberCount | createdAt | updatedAt`
+2. Add the header row in `A1:N1` (`isDeleted` is used for race-free soft-delete):
+   `partyCode | spreadsheetId | title | hostSub | hostName | hostEmail | status | dateMode | baseCurrency | passcodeHash | memberCount | createdAt | updatedAt | isDeleted`
 3. Share the spreadsheet as **Editor** with your Service Account email.
 
 ### 3. Cloudflare Pages Deployment

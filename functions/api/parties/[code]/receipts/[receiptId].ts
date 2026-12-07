@@ -1,5 +1,22 @@
 import { getReceiptById, requirePartyAccess } from '../../../_lib/sheets';
-import { errorResponse, type Env } from '../../../_lib/types';
+import { errorResponse, serverErrorResponse, type Env } from '../../../_lib/types';
+
+export function buildReceiptHeaders(
+  mimeType: 'image/webp' | 'image/jpeg',
+  hasPasscode: boolean,
+): Record<string, string> {
+  const headers: Record<string, string> = {
+    'Content-Type': mimeType,
+    'X-Content-Type-Options': 'nosniff',
+  };
+  if (hasPasscode) {
+    headers['Cache-Control'] = 'private, no-store';
+    headers.Vary = 'X-Party-Passcode';
+  } else {
+    headers['Cache-Control'] = 'private, max-age=3600';
+  }
+  return headers;
+}
 
 export const onRequestGet: PagesFunction<Env, 'code' | 'receiptId'> = async ({
   request,
@@ -26,12 +43,9 @@ export const onRequestGet: PagesFunction<Env, 'code' | 'receiptId'> = async ({
 
     return new Response(bytes, {
       status: 200,
-      headers: {
-        'Content-Type': receipt.mimeType,
-        'Cache-Control': 'public, max-age=86400',
-      },
+      headers: buildReceiptHeaders(receipt.mimeType, Boolean(access.master.passcodeHash)),
     });
   } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : 'Failed to load receipt', 500);
+    return serverErrorResponse('GET /api/parties/:code/receipts/:receiptId', err, 'Failed to load receipt');
   }
 };

@@ -7,7 +7,8 @@ import {
   resolveCallerIdentity,
   updateMasterParty,
 } from '../../_lib/sheets';
-import { errorResponse, jsonResponse, type Env } from '../../_lib/types';
+import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../_lib/types';
+import { MAX_DISPLAY_NAME_LEN, sanitizeSpreadsheetText } from '../../_lib/validation';
 
 function disambiguateName(baseName: string, existingActiveNames: string[]): string {
   const taken = new Set(existingActiveNames.map((n) => n.trim().toLowerCase()));
@@ -36,9 +37,13 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     body = {};
   }
 
-  const rawName = (body.displayName ?? '').trim() || caller.googleUser?.name?.trim() || '';
+  const bodyName = typeof body.displayName === 'string' ? body.displayName.trim() : '';
+  const rawName = bodyName || caller.googleUser?.name?.trim() || '';
   if (!rawName) {
     return errorResponse('displayName is required', 400);
+  }
+  if (rawName.length > MAX_DISPLAY_NAME_LEN) {
+    return errorResponse(`displayName must be at most ${MAX_DISPLAY_NAME_LEN} characters`, 400);
   }
 
   try {
@@ -64,7 +69,7 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     const activeNames = existingRows
       .filter((r) => Boolean(r[0]) && r[5] !== 'false')
       .map((r) => r[1] ?? '');
-    const finalName = disambiguateName(rawName, activeNames);
+    const finalName = sanitizeSpreadsheetText(disambiguateName(rawName, activeNames));
 
     const now = new Date().toISOString();
     const member: Member = {
@@ -97,6 +102,6 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
 
     return jsonResponse({ member }, 201);
   } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : 'Failed to add member', 500);
+    return serverErrorResponse('POST /api/parties/:code/members', err, 'Failed to add member');
   }
 };

@@ -29,6 +29,7 @@ interface GoogleAccountsOauth2 {
   initTokenClient: (config: {
     client_id: string;
     scope: string;
+    hint?: string;
     callback: (response: { access_token?: string; error?: string }) => void;
   }) => { requestAccessToken: (opts?: { prompt?: string }) => void };
 }
@@ -182,7 +183,10 @@ export async function renderGoogleSignInButton(
   }
 }
 
-async function requestDriveFileAccessToken(googleClientId: string): Promise<string> {
+async function requestDriveFileAccessToken(
+  googleClientId: string,
+  loginHint?: string,
+): Promise<string> {
   await loadGsiScript();
 
   return new Promise<string>((resolve, reject) => {
@@ -194,6 +198,7 @@ async function requestDriveFileAccessToken(googleClientId: string): Promise<stri
     const client = oauth2.initTokenClient({
       client_id: googleClientId,
       scope: 'https://www.googleapis.com/auth/drive.file',
+      ...(loginHint ? { hint: loginHint } : {}),
       callback: (resp) => {
         if (resp.error || !resp.access_token) {
           reject(new Error(resp.error ?? 'Drive permission cancelled'));
@@ -204,6 +209,18 @@ async function requestDriveFileAccessToken(googleClientId: string): Promise<stri
     });
     client.requestAccessToken({ prompt: '' });
   });
+}
+
+export async function tryRequestDriveFileAccessToken(
+  googleClientId: string,
+  loginHint?: string,
+): Promise<string | null> {
+  if (!googleClientId) return null;
+  try {
+    return await requestDriveFileAccessToken(googleClientId, loginHint);
+  } catch {
+    return null;
+  }
 }
 
 export interface DriveSpreadsheetFile {
@@ -242,6 +259,51 @@ export async function shareSpreadsheetWithServiceAccount(
 }
 
 /**
+ * Revokes the app's Service Account permission on a single spreadsheet in the Host's Drive.
+ * Returns true if the permission was removed (or already absent / file deleted), false otherwise.
+ */
+export async function revokeServiceAccountAccessFromSpreadsheet(
+  accessToken: string,
+  spreadsheetId: string,
+  serviceAccountEmail: string,
+): Promise<boolean> {
+  if (!accessToken || !spreadsheetId || !serviceAccountEmail) return false;
+
+  const listRes = await fetch(
+    `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions?fields=permissions(id,emailAddress,role,type)`,
+    {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    },
+  );
+  if (listRes.status === 404) return true;
+  if (!listRes.ok) return false;
+
+  const data = (await listRes.json()) as {
+    permissions?: { id?: string; emailAddress?: string; type?: string }[];
+  };
+  const targetEmail = serviceAccountEmail.toLowerCase();
+  const matching = (data.permissions ?? []).filter(
+    (p) => p.type === 'user' && p.emailAddress?.toLowerCase() === targetEmail && p.id,
+  );
+  if (matching.length === 0) return true;
+
+  let allOk = true;
+  for (const perm of matching) {
+    const delRes = await fetch(
+      `https://www.googleapis.com/drive/v3/files/${encodeURIComponent(spreadsheetId)}/permissions/${encodeURIComponent(perm.id!)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${accessToken}` },
+      },
+    );
+    if (!delRes.ok && delRes.status !== 404) {
+      allOk = false;
+    }
+  }
+  return allOk;
+}
+
+/**
  * Requests a temporary `drive.file` access token from the Host, creates a new
  * Google Spreadsheet in their Drive, and shares writer permission with the
  * app's Service Account email.
@@ -250,8 +312,9 @@ export async function createPartySpreadsheetInHostDrive(
   googleClientId: string,
   serviceAccountEmail: string,
   partyTitle: string,
-): Promise<string> {
-  const accessToken = await requestDriveFileAccessToken(googleClientId);
+  hostEmail?: string,
+): Promise<{ spreadsheetId: string; driveAccessToken: string }> {
+  const accessToken = await requestDriveFileAccessToken(googleClientId, hostEmail);
 
   // 1. Create spreadsheet in Host's Drive
   const createRes = await fetch('https://www.googleapis.com/drive/v3/files', {
@@ -274,7 +337,7 @@ export async function createPartySpreadsheetInHostDrive(
   // 2. Grant Service Account writer permission on ONLY this spreadsheet
   await shareSpreadsheetWithServiceAccount(accessToken, spreadsheetId, serviceAccountEmail);
 
-  return spreadsheetId;
+  return { spreadsheetId, driveAccessToken: accessToken };
 }
 
 /**
@@ -282,8 +345,9 @@ export async function createPartySpreadsheetInHostDrive(
  */
 export async function listHostDriveSpreadsheets(
   googleClientId: string,
+  hostEmail?: string,
 ): Promise<{ files: DriveSpreadsheetFile[]; accessToken: string }> {
-  const accessToken = await requestDriveFileAccessToken(googleClientId);
+  const accessToken = await requestDriveFileAccessToken(googleClientId, hostEmail);
   const query = "mimeType='application/vnd.google-apps.spreadsheet' and trashed=false";
   const params = new URLSearchParams({
     q: query,

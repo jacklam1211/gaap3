@@ -1,12 +1,13 @@
 import { errorResponse, jsonResponse, type Env } from './_lib/types';
+import { validateCurrencyCode } from './_lib/validation';
 
 export const onRequestGet: PagesFunction<Env> = async ({ request }) => {
   const url = new URL(request.url);
-  const from = (url.searchParams.get('from') || 'USD').toUpperCase().replace(/[^A-Z]/g, '');
-  const to = (url.searchParams.get('to') || 'HKD').toUpperCase().replace(/[^A-Z]/g, '');
+  const from = validateCurrencyCode(url.searchParams.get('from') ?? 'USD', true);
+  const to = validateCurrencyCode(url.searchParams.get('to') ?? 'HKD', true);
 
   if (!from || !to) {
-    return errorResponse('Missing currency parameter', 400);
+    return errorResponse('Unsupported or invalid currency code', 400);
   }
   if (from === to) {
     return jsonResponse({

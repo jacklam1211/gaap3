@@ -6,18 +6,28 @@ import {
   requirePartyAccess,
   serializeExpenseRow,
 } from '../../../_lib/sheets';
-import { errorResponse, jsonResponse, type Env } from '../../../_lib/types';
+import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
+import {
+  MAX_ITEM_LEN,
+  MAX_NOTE_LEN,
+  MAX_SPLIT_MEMBERS,
+  sanitizeSpreadsheetText,
+  validateBaseAmountMinor,
+  validateCurrencyCode,
+  validateNumericString,
+  validateReceiptPayload,
+} from '../../../_lib/validation';
 
 interface CreateExpenseBody {
-  item: string;
-  paidByMemberId: string;
-  originalAmount: string;
-  currency: string;
-  fxRate: string;
-  baseAmountMinor: number;
-  splitMemberIds: string[];
-  note?: string;
-  createdByMemberId: string;
+  item: unknown;
+  paidByMemberId: unknown;
+  originalAmount: unknown;
+  currency: unknown;
+  fxRate?: unknown;
+  baseAmountMinor: unknown;
+  splitMemberIds: unknown;
+  note?: unknown;
+  createdByMemberId?: unknown;
   receipt?: ReceiptChunkPayload;
 }
 
@@ -33,8 +43,70 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     return errorResponse('Invalid JSON body', 400);
   }
 
-  if (!body.item?.trim() || !body.paidByMemberId || !body.splitMemberIds?.length) {
-    return errorResponse('item, paidByMemberId, and splitMemberIds are required', 400);
+  const item = typeof body.item === 'string' ? body.item.trim() : '';
+  const paidByMemberId = typeof body.paidByMemberId === 'string' ? body.paidByMemberId.trim() : '';
+  if (!item || item.length > MAX_ITEM_LEN) {
+    return errorResponse(`item is required and must be at most ${MAX_ITEM_LEN} characters`, 400);
+  }
+  if (!paidByMemberId || paidByMemberId.length > 64) {
+    return errorResponse('Valid paidByMemberId is required', 400);
+  }
+
+  if (
+    !Array.isArray(body.splitMemberIds) ||
+    body.splitMemberIds.length === 0 ||
+    body.splitMemberIds.length > MAX_SPLIT_MEMBERS
+  ) {
+    return errorResponse('splitMemberIds must be a non-empty array', 400);
+  }
+  const splitMemberIds: string[] = [];
+  for (const id of body.splitMemberIds) {
+    if (typeof id !== 'string' || !id.trim() || id.trim().length > 64) {
+      return errorResponse('Invalid member ID in splitMemberIds', 400);
+    }
+    splitMemberIds.push(id.trim());
+  }
+
+  const currency = validateCurrencyCode(body.currency, false);
+  if (!currency) {
+    return errorResponse('Valid 3-letter currency code is required', 400);
+  }
+  const originalAmount = validateNumericString(body.originalAmount, true);
+  if (!originalAmount) {
+    return errorResponse('Valid non-negative originalAmount is required', 400);
+  }
+  const fxRate = validateNumericString(body.fxRate ?? '1', false);
+  if (!fxRate) {
+    return errorResponse('Valid positive fxRate is required', 400);
+  }
+  const baseAmountMinor = validateBaseAmountMinor(body.baseAmountMinor);
+  if (baseAmountMinor === null) {
+    return errorResponse('Valid non-negative baseAmountMinor is required', 400);
+  }
+
+  const note = typeof body.note === 'string' ? body.note.trim() : '';
+  if (body.note !== undefined && typeof body.note !== 'string') {
+    return errorResponse('note must be a string', 400);
+  }
+  if (note.length > MAX_NOTE_LEN) {
+    return errorResponse(`note must be at most ${MAX_NOTE_LEN} characters`, 400);
+  }
+
+  const createdByRaw =
+    typeof body.createdByMemberId === 'string' && body.createdByMemberId.trim()
+      ? body.createdByMemberId.trim()
+      : paidByMemberId;
+  if (createdByRaw.length > 64) {
+    return errorResponse('Invalid createdByMemberId', 400);
+  }
+
+  let validatedReceipt: { mimeType: 'image/webp' | 'image/jpeg'; byteSize: number; chunks: string[] } | null = null;
+  if (body.receipt !== undefined) {
+    const check = validateReceiptPayload(body.receipt);
+    if (!check.ok) {
+      return errorResponse(check.error, check.status);
+    }
+    validatedReceipt = { mimeType: check.mimeType, byteSize: check.byteSize, chunks: check.chunks };
   }
 
   try {
@@ -47,44 +119,41 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     const expenseId = generateId('exp');
     let receiptId = '';
 
-    if (body.receipt && body.receipt.chunks?.length) {
-      if (body.receipt.chunks.length > 4 || body.receipt.chunks.some((c) => c.length > 45_000)) {
-        return errorResponse('Receipt exceeds maximum 4x45,000-char chunk size', 413);
-      }
+    if (validatedReceipt) {
       receiptId = generateId('rcp');
       const chunks = [
-        body.receipt.chunks[0] ?? '',
-        body.receipt.chunks[1] ?? '',
-        body.receipt.chunks[2] ?? '',
-        body.receipt.chunks[3] ?? '',
+        validatedReceipt.chunks[0] ?? '',
+        validatedReceipt.chunks[1] ?? '',
+        validatedReceipt.chunks[2] ?? '',
+        validatedReceipt.chunks[3] ?? '',
       ];
       await appendRow(env, access.master.spreadsheetId, 'Receipts!A:K', [
         receiptId,
         expenseId,
-        body.receipt.mimeType,
-        body.receipt.byteSize,
-        body.receipt.chunks.length,
+        validatedReceipt.mimeType,
+        validatedReceipt.byteSize,
+        validatedReceipt.chunks.length,
         chunks[0],
         chunks[1],
         chunks[2],
         chunks[3],
-        body.createdByMemberId || body.paidByMemberId,
+        createdByRaw,
         now,
       ]);
     }
 
     const expense: Expense = {
       expenseId,
-      item: body.item.trim(),
-      paidByMemberId: body.paidByMemberId,
-      originalAmount: String(body.originalAmount),
-      currency: body.currency.toUpperCase(),
-      fxRate: String(body.fxRate || '1'),
-      baseAmountMinor: Math.round(Number(body.baseAmountMinor) || 0),
-      splitMemberIds: body.splitMemberIds,
+      item: sanitizeSpreadsheetText(item),
+      paidByMemberId,
+      originalAmount,
+      currency,
+      fxRate,
+      baseAmountMinor,
+      splitMemberIds: Array.from(new Set(splitMemberIds)),
       receiptId,
-      note: (body.note ?? '').trim(),
-      createdByMemberId: body.createdByMemberId || body.paidByMemberId,
+      note: sanitizeSpreadsheetText(note),
+      createdByMemberId: createdByRaw,
       createdAt: now,
       updatedAt: now,
       isDeleted: false,
@@ -93,6 +162,6 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     await appendRow(env, access.master.spreadsheetId, 'Expenses!A:N', serializeExpenseRow(expense));
     return jsonResponse({ expense }, 201);
   } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : 'Failed to create expense', 500);
+    return serverErrorResponse('POST /api/parties/:code/expenses', err, 'Failed to create expense');
   }
 };

@@ -1,3 +1,4 @@
+import { extractSpreadsheetId } from '../../../shared/spreadsheetId';
 import type {
   AuthMode,
   AvailabilityRecord,
@@ -19,6 +20,7 @@ import {
   type VerifiedHostUser,
 } from './googleAuth';
 import type { Env } from './types';
+import { sanitizeSpreadsheetText } from './validation';
 
 export interface CallerIdentity {
   authMode: AuthMode;
@@ -60,6 +62,17 @@ export async function resolveCallerIdentity(
 
 const SHEETS_BASE = 'https://sheets.googleapis.com/v4/spreadsheets';
 
+export function assertValidSpreadsheetId(spreadsheetId: string): string {
+  const trimmed = (spreadsheetId ?? '').trim();
+  const extracted = extractSpreadsheetId(trimmed);
+  if (!extracted || extracted !== trimmed) {
+    const err = new Error('Invalid spreadsheetId format') as Error & { status?: number };
+    err.status = 400;
+    throw err;
+  }
+  return encodeURIComponent(extracted);
+}
+
 export interface MasterPartyRow {
   rowIndex: number; // 1-based sheet row
   partyCode: string;
@@ -75,6 +88,7 @@ export interface MasterPartyRow {
   memberCount: number;
   createdAt: string;
   updatedAt: string;
+  isDeleted?: boolean;
 }
 
 export interface ReceiptRow {
@@ -117,10 +131,11 @@ export async function getValues(
   spreadsheetId: string,
   range: string,
 ): Promise<string[][]> {
+  const id = assertValidSpreadsheetId(spreadsheetId);
   const encoded = encodeURIComponent(range);
   const data = await sheetsFetch<{ values?: string[][] }>(
     env,
-    `/${spreadsheetId}/values/${encoded}`,
+    `/${id}/values/${encoded}`,
   );
   return data.values ?? [];
 }
@@ -130,11 +145,12 @@ export async function batchGetValues(
   spreadsheetId: string,
   ranges: string[],
 ): Promise<Record<string, string[][]>> {
+  const id = assertValidSpreadsheetId(spreadsheetId);
   const params = new URLSearchParams();
   for (const r of ranges) params.append('ranges', r);
   const data = await sheetsFetch<{
     valueRanges?: { range: string; values?: string[][] }[];
-  }>(env, `/${spreadsheetId}/values:batchGet?${params.toString()}`);
+  }>(env, `/${id}/values:batchGet?${params.toString()}`);
 
   const out: Record<string, string[][]> = {};
   (data.valueRanges ?? []).forEach((vr, idx) => {
@@ -149,10 +165,11 @@ export async function appendRow(
   range: string,
   row: (string | number | boolean)[],
 ): Promise<void> {
+  const id = assertValidSpreadsheetId(spreadsheetId);
   const encoded = encodeURIComponent(range);
   await sheetsFetch(
     env,
-    `/${spreadsheetId}/values/${encoded}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
+    `/${id}/values/${encoded}:append?valueInputOption=RAW&insertDataOption=INSERT_ROWS`,
     {
       method: 'POST',
       body: JSON.stringify({ values: [row.map((v) => String(v))] }),
@@ -166,10 +183,11 @@ export async function updateRange(
   range: string,
   values: (string | number | boolean)[][],
 ): Promise<void> {
+  const id = assertValidSpreadsheetId(spreadsheetId);
   const encoded = encodeURIComponent(range);
   await sheetsFetch(
     env,
-    `/${spreadsheetId}/values/${encoded}?valueInputOption=RAW`,
+    `/${id}/values/${encoded}?valueInputOption=RAW`,
     {
       method: 'PUT',
       body: JSON.stringify({
@@ -184,7 +202,8 @@ export async function batchUpdateValues(
   spreadsheetId: string,
   updates: { range: string; values: (string | number | boolean)[][] }[],
 ): Promise<void> {
-  await sheetsFetch(env, `/${spreadsheetId}/values:batchUpdate`, {
+  const id = assertValidSpreadsheetId(spreadsheetId);
+  await sheetsFetch(env, `/${id}/values:batchUpdate`, {
     method: 'POST',
     body: JSON.stringify({
       valueInputOption: 'RAW',
@@ -204,11 +223,18 @@ export async function initializePartySpreadsheet(
   config: PartyConfig,
   hostMember: Member,
 ): Promise<void> {
+  const id = assertValidSpreadsheetId(spreadsheetId);
   const meta = await sheetsFetch<{
     sheets: { properties: { sheetId: number; title: string } }[];
-  }>(env, `/${spreadsheetId}?fields=sheets.properties`);
+  }>(env, `/${id}?fields=sheets.properties`);
 
   const existingTitles = new Set(meta.sheets.map((s) => s.properties.title));
+  if (REQUIRED_TABS.some((tab) => existingTitles.has(tab))) {
+    const err = new Error('Spreadsheet is already initialized') as Error & { status?: number };
+    err.status = 409;
+    throw err;
+  }
+
   const requests: Record<string, unknown>[] = [];
 
   for (const tab of REQUIRED_TABS) {
@@ -218,7 +244,7 @@ export async function initializePartySpreadsheet(
   }
 
   if (requests.length > 0) {
-    await sheetsFetch(env, `/${spreadsheetId}:batchUpdate`, {
+    await sheetsFetch(env, `/${id}:batchUpdate`, {
       method: 'POST',
       body: JSON.stringify({ requests }),
     });
@@ -227,8 +253,8 @@ export async function initializePartySpreadsheet(
   const configRows: [string, string][] = [
     ['key', 'value'],
     ['partyCode', config.partyCode],
-    ['title', config.title],
-    ['description', config.description],
+    ['title', sanitizeSpreadsheetText(config.title)],
+    ['description', sanitizeSpreadsheetText(config.description)],
     ['hostSub', config.hostSub],
     ['hostMemberId', config.hostMemberId],
     ['status', config.status],
@@ -252,7 +278,7 @@ export async function initializePartySpreadsheet(
         ['memberId', 'displayName', 'isHost', 'avatarColor', 'joinedAt', 'isActive', 'authMode', 'authKey'],
         [
           hostMember.memberId,
-          hostMember.displayName,
+          sanitizeSpreadsheetText(hostMember.displayName),
           String(hostMember.isHost),
           hostMember.avatarColor,
           hostMember.joinedAt,
@@ -323,7 +349,7 @@ export async function initializePartySpreadsheet(
 
 // ---------- Master Sheet Helpers ----------
 
-function parseMasterRow(row: string[], rowIndex: number): MasterPartyRow {
+export function parseMasterRow(row: string[], rowIndex: number): MasterPartyRow {
   return {
     rowIndex,
     partyCode: row[0] ?? '',
@@ -339,7 +365,24 @@ function parseMasterRow(row: string[], rowIndex: number): MasterPartyRow {
     memberCount: Number(row[10] ?? 1) || 1,
     createdAt: row[11] ?? '',
     updatedAt: row[12] ?? '',
+    isDeleted: row[13] === 'true',
   };
+}
+
+export function findActiveMasterPartyRowIndexFromRows(
+  rows: string[][],
+  partyCode: string,
+): number | null {
+  const normalized = partyCode.trim().toUpperCase();
+  if (!normalized) return null;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (row?.[13] === 'true') continue;
+    if ((row?.[0] ?? '').trim().toUpperCase() === normalized) {
+      return i + 2;
+    }
+  }
+  return null;
 }
 
 export function toPartySummary(m: MasterPartyRow): PartySummary {
@@ -361,10 +404,10 @@ export function toPartySummary(m: MasterPartyRow): PartySummary {
 }
 
 export async function listMasterParties(env: Env): Promise<MasterPartyRow[]> {
-  const rows = await getValues(env, env.MASTER_SPREADSHEET_ID, 'Parties!A2:M');
+  const rows = await getValues(env, env.MASTER_SPREADSHEET_ID, 'Parties!A2:N');
   return rows
     .map((r, idx) => parseMasterRow(r, idx + 2))
-    .filter((r) => Boolean(r.partyCode));
+    .filter((r) => Boolean(r.partyCode) && !r.isDeleted);
 }
 
 function masterCacheUrl(partyCode: string): string {
@@ -409,12 +452,12 @@ export async function invalidateMasterPartyCache(partyCode: string): Promise<voi
 }
 
 export async function appendMasterParty(env: Env, row: Omit<MasterPartyRow, 'rowIndex'>): Promise<void> {
-  await appendRow(env, env.MASTER_SPREADSHEET_ID, 'Parties!A:M', [
+  await appendRow(env, env.MASTER_SPREADSHEET_ID, 'Parties!A:N', [
     row.partyCode,
     row.spreadsheetId,
-    row.title,
+    sanitizeSpreadsheetText(row.title),
     row.hostSub,
-    row.hostName,
+    sanitizeSpreadsheetText(row.hostName),
     row.hostEmail,
     row.status,
     row.dateMode,
@@ -423,6 +466,7 @@ export async function appendMasterParty(env: Env, row: Omit<MasterPartyRow, 'row
     row.memberCount,
     row.createdAt,
     row.updatedAt,
+    String(Boolean(row.isDeleted)),
   ]);
   await invalidateMasterPartyCache(row.partyCode);
 }
@@ -433,13 +477,8 @@ export async function findMasterPartyRowIndex(
 ): Promise<number | null> {
   const normalized = partyCode.trim().toUpperCase();
   if (!normalized) return null;
-  const colValues = await getValues(env, env.MASTER_SPREADSHEET_ID, 'Parties!A2:A');
-  for (let i = 0; i < colValues.length; i++) {
-    if ((colValues[i]?.[0] ?? '').trim().toUpperCase() === normalized) {
-      return i + 2;
-    }
-  }
-  return null;
+  const rows = await getValues(env, env.MASTER_SPREADSHEET_ID, 'Parties!A2:N');
+  return findActiveMasterPartyRowIndexFromRows(rows, normalized);
 }
 
 export async function updateMasterParty(env: Env, updated: MasterPartyRow): Promise<void> {
@@ -447,13 +486,13 @@ export async function updateMasterParty(env: Env, updated: MasterPartyRow): Prom
   if (!freshRowIndex) {
     throw new Error('Party not found');
   }
-  await updateRange(env, env.MASTER_SPREADSHEET_ID, `Parties!A${freshRowIndex}:M${freshRowIndex}`, [
+  await updateRange(env, env.MASTER_SPREADSHEET_ID, `Parties!A${freshRowIndex}:N${freshRowIndex}`, [
     [
       updated.partyCode,
       updated.spreadsheetId,
-      updated.title,
+      sanitizeSpreadsheetText(updated.title),
       updated.hostSub,
-      updated.hostName,
+      sanitizeSpreadsheetText(updated.hostName),
       updated.hostEmail,
       updated.status,
       updated.dateMode,
@@ -462,24 +501,10 @@ export async function updateMasterParty(env: Env, updated: MasterPartyRow): Prom
       updated.memberCount,
       updated.createdAt,
       updated.updatedAt,
+      String(Boolean(updated.isDeleted)),
     ],
   ]);
   await invalidateMasterPartyCache(updated.partyCode);
-}
-
-async function getSheetIdByTitle(
-  env: Env,
-  spreadsheetId: string,
-  title: string,
-): Promise<number> {
-  const meta = await sheetsFetch<{
-    sheets: { properties: { sheetId: number; title: string } }[];
-  }>(env, `/${spreadsheetId}?fields=sheets.properties`);
-  const found = meta.sheets.find((s) => s.properties.title === title);
-  if (!found) {
-    throw new Error(`Sheet tab "${title}" not found`);
-  }
-  return found.properties.sheetId;
 }
 
 export async function deleteMasterParty(env: Env, partyCode: string): Promise<boolean> {
@@ -489,24 +514,12 @@ export async function deleteMasterParty(env: Env, partyCode: string): Promise<bo
     return false;
   }
 
-  const sheetId = await getSheetIdByTitle(env, env.MASTER_SPREADSHEET_ID, 'Parties');
-  await sheetsFetch(env, `/${env.MASTER_SPREADSHEET_ID}:batchUpdate`, {
-    method: 'POST',
-    body: JSON.stringify({
-      requests: [
-        {
-          deleteDimension: {
-            range: {
-              sheetId,
-              dimension: 'ROWS',
-              startIndex: rowIndex - 1,
-              endIndex: rowIndex,
-            },
-          },
-        },
-      ],
-    }),
-  });
+  await updateRange(
+    env,
+    env.MASTER_SPREADSHEET_ID,
+    `Parties!M${rowIndex}:N${rowIndex}`,
+    [[new Date().toISOString(), 'true']],
+  );
   await invalidateMasterPartyCache(partyCode);
   return true;
 }
@@ -676,6 +689,26 @@ export async function loadPartyState(
   };
 }
 
+export function sanitizePartyStateForClient(
+  state: PartyState,
+  callerAuthKey?: string | null,
+): PartyState {
+  const isHost = Boolean(
+    callerAuthKey &&
+      state.config.hostSub &&
+      callerAuthKey === `google:${state.config.hostSub}`,
+  );
+  return {
+    ...state,
+    isHost,
+    spreadsheetId: isHost ? state.spreadsheetId : '',
+    config: {
+      ...state.config,
+      hostSub: isHost ? state.config.hostSub : '',
+    },
+  };
+}
+
 export async function writeConfigObject(
   env: Env,
   spreadsheetId: string,
@@ -683,8 +716,8 @@ export async function writeConfigObject(
 ): Promise<void> {
   const rows: [string, string][] = [
     ['partyCode', config.partyCode],
-    ['title', config.title],
-    ['description', config.description],
+    ['title', sanitizeSpreadsheetText(config.title)],
+    ['description', sanitizeSpreadsheetText(config.description)],
     ['hostSub', config.hostSub],
     ['hostMemberId', config.hostMemberId],
     ['status', config.status],
@@ -747,7 +780,7 @@ export async function getReceiptById(
 export function serializeExpenseRow(e: Expense): string[] {
   return [
     e.expenseId,
-    e.item,
+    sanitizeSpreadsheetText(e.item),
     e.paidByMemberId,
     e.originalAmount,
     e.currency,
@@ -755,7 +788,7 @@ export function serializeExpenseRow(e: Expense): string[] {
     String(e.baseAmountMinor),
     JSON.stringify(e.splitMemberIds),
     e.receiptId,
-    e.note,
+    sanitizeSpreadsheetText(e.note),
     e.createdByMemberId,
     e.createdAt,
     e.updatedAt,

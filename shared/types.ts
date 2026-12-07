@@ -93,6 +93,7 @@ export interface SettlementRecord {
 
 export interface PartyState {
   spreadsheetId: string;
+  isHost?: boolean;
   hasPasscode: boolean;
   hostName: string;
   currentMemberId?: string | null;

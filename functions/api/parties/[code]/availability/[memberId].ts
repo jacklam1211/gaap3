@@ -1,14 +1,13 @@
 import {
   appendRow,
+  batchGetValues,
   findRowIndexById,
-  getValues,
   requirePartyAccess,
   resolveCallerIdentity,
   updateRange,
 } from '../../../_lib/sheets';
-import { errorResponse, jsonResponse, type Env } from '../../../_lib/types';
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
+import { validateAvailabilityDates } from '../../../_lib/validation';
 
 export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
   request,
@@ -25,30 +24,45 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
     return errorResponse('Identity required to save availability', 401);
   }
 
-  const memberRows = await getValues(env, access.master.spreadsheetId, 'Members!A2:H');
-  const targetRow = memberRows.find((r) => r[0] === memberId && r[5] !== 'false');
-  if (!targetRow) {
-    return errorResponse('Member not found', 404);
-  }
-  const storedAuthKey = targetRow[7] ?? '';
-  const isHostCaller = caller.googleUser?.sub === access.master.hostSub;
-  if (storedAuthKey && storedAuthKey !== caller.authKey && !isHostCaller) {
-    return errorResponse('You can only edit your own availability', 403);
-  }
-
-  let body: { dates?: string[] };
+  let body: { dates?: unknown };
   try {
-    body = (await request.json()) as { dates?: string[] };
+    body = (await request.json()) as { dates?: unknown };
   } catch {
     return errorResponse('Invalid JSON body', 400);
   }
 
-  const cleanDates = Array.from(
-    new Set((body.dates ?? []).filter((d) => typeof d === 'string' && ISO_DATE_RE.test(d))),
-  ).sort();
-  const now = new Date().toISOString();
-
   try {
+    const data = await batchGetValues(env, access.master.spreadsheetId, [
+      'Config!A2:B',
+      'Members!A2:H',
+    ]);
+    const cfgMap = new Map<string, string>();
+    for (const row of data['Config!A2:B'] ?? []) {
+      if (row[0]) cfgMap.set(row[0], row[1] ?? '');
+    }
+
+    const memberRows = data['Members!A2:H'] ?? [];
+    const targetRow = memberRows.find((r) => r[0] === memberId && r[5] !== 'false');
+    if (!targetRow) {
+      return errorResponse('Member not found', 404);
+    }
+    const storedAuthKey = targetRow[7] ?? '';
+    const isHostCaller = caller.googleUser?.sub === access.master.hostSub;
+    if (storedAuthKey && storedAuthKey !== caller.authKey && !isHostCaller) {
+      return errorResponse('You can only edit your own availability', 403);
+    }
+
+    const validatedDates = validateAvailabilityDates(
+      body.dates,
+      cfgMap.get('candidateStartDate'),
+      cfgMap.get('candidateEndDate'),
+    );
+    if (!validatedDates.ok) {
+      return errorResponse(validatedDates.error, 400);
+    }
+    const cleanDates = validatedDates.dates;
+    const now = new Date().toISOString();
+
     const existingRow = await findRowIndexById(
       env,
       access.master.spreadsheetId,
@@ -80,6 +94,6 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
       },
     });
   } catch (err) {
-    return errorResponse(err instanceof Error ? err.message : 'Failed to save availability', 500);
+    return serverErrorResponse('PUT /api/parties/:code/availability/:memberId', err, 'Failed to save availability');
   }
 };

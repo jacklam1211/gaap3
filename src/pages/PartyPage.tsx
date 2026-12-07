@@ -183,10 +183,12 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
   const passcode = getSavedPasscode(partyCode);
   const currentMember =
     state.members.find((m) => m.memberId === currentMemberId && m.isActive) ?? null;
-  const isHost = Boolean(hostSession && hostSession.sub === state.config.hostSub);
+  const isHost = Boolean(
+    state.isHost ?? (hostSession && state.config.hostSub && hostSession.sub === state.config.hostSub),
+  );
 
   const ensureHost = async () => {
-    if (hostSession && hostSession.sub === state.config.hostSub) return hostSession;
+    if (hostSession && isHost) return hostSession;
     return onEnsureHostSignIn();
   };
 
@@ -423,6 +425,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
               status,
               currentMemberId,
               passcode,
+              hostSession,
             );
             setState({ ...updated, currentMemberId });
             if (prevStatus !== 'settled' && updated.config.status === 'settled') {
@@ -492,7 +495,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           }}
           onDeleteParty={async () => {
             const host = await ensureHost();
-            await apiClient.deleteParty(partyCode, host);
+            await apiClient.deleteParty(partyCode, host, state.spreadsheetId);
             setShowHostModal(false);
             onNotify(t('partyDeleted'));
             navigate('/', { replace: true });

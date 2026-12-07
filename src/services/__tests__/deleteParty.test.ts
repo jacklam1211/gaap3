@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   getRecentParties,
   recordRecentParty,
   removeRecentParty,
 } from '../apiClient';
+import { revokeServiceAccountAccessFromSpreadsheet } from '../googleDrive';
 import { createDemoHostSession, mockStore } from '../mockStore';
 
 function createMemoryStorage(): Storage {
@@ -231,5 +232,66 @@ describe('importParty', () => {
     expect(imported.state.hasPasscode).toBe(true);
     expect(() => mockStore.getParty(imported.partyCode)).toThrowError('Passcode required');
     expect(mockStore.getParty(imported.partyCode, '9988').config.title).toBe('Osaka Food Tour');
+  });
+
+  it('redacts spreadsheetId and hostSub for guests while preserving them for the host', () => {
+    const host = createDemoHostSession();
+    const created = mockStore.createParty(host, {
+      title: 'Private Sheet Party',
+      dateMode: 'single',
+      baseCurrency: 'HKD',
+    });
+
+    const hostView = mockStore.getParty(created.partyCode, undefined, `google:${host.sub}`);
+    expect(hostView.isHost).toBe(true);
+    expect(hostView.spreadsheetId).toBe(`mock_sheet_${created.partyCode}`);
+    expect(hostView.config.hostSub).toBe(host.sub);
+
+    const guestView = mockStore.getParty(created.partyCode, undefined, 'guest:guest_token_abc');
+    expect(guestView.isHost).toBe(false);
+    expect(guestView.spreadsheetId).toBe('');
+    expect(guestView.config.hostSub).toBe('');
+  });
+
+  it('revokes Service Account writer permission from Host Drive spreadsheet on delete (SEC-09)', async () => {
+    const fetchMock = vi
+      .fn()
+      .mockResolvedValueOnce(
+        new Response(
+          JSON.stringify({
+            permissions: [
+              { id: 'perm_owner', type: 'user', emailAddress: 'host@example.com', role: 'owner' },
+              {
+                id: 'perm_sa',
+                type: 'user',
+                emailAddress: 'bot@example.iam.gserviceaccount.com',
+                role: 'writer',
+              },
+            ],
+          }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } },
+        ),
+      )
+      .mockResolvedValueOnce(new Response(null, { status: 204 }));
+
+    vi.stubGlobal('fetch', fetchMock);
+    try {
+      const revoked = await revokeServiceAccountAccessFromSpreadsheet(
+        'drive_token_123',
+        'sheet_abc_123',
+        'bot@example.iam.gserviceaccount.com',
+      );
+      expect(revoked).toBe(true);
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+      expect(fetchMock.mock.calls[0]?.[0]).toBe(
+        'https://www.googleapis.com/drive/v3/files/sheet_abc_123/permissions?fields=permissions(id,emailAddress,role,type)',
+      );
+      expect(fetchMock.mock.calls[1]?.[0]).toBe(
+        'https://www.googleapis.com/drive/v3/files/sheet_abc_123/permissions/perm_sa',
+      );
+      expect(fetchMock.mock.calls[1]?.[1]).toMatchObject({ method: 'DELETE' });
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

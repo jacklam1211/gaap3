@@ -296,7 +296,7 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
           onConfirm={async () => {
             const host = await onEnsureHostSignIn();
             const deletedCode = deletingTarget.partyCode;
-            await apiClient.deleteParty(deletedCode, host);
+            await apiClient.deleteParty(deletedCode, host, deletingTarget.spreadsheetId);
             setHosted((prev) => prev.filter((item) => item.partyCode !== deletedCode));
             setRecent(getRecentParties());
             if (IS_MOCK_MODE) {

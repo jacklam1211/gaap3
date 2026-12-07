@@ -16,7 +16,9 @@ import type {
 import {
   createPartySpreadsheetInHostDrive,
   listHostDriveSpreadsheets,
+  revokeServiceAccountAccessFromSpreadsheet,
   shareSpreadsheetWithServiceAccount,
+  tryRequestDriveFileAccessToken,
   type DriveSpreadsheetFile,
   type HostAuthSession,
 } from './googleDrive';
@@ -178,10 +180,11 @@ export const apiClient = {
       return mockStore.createParty(host, input);
     }
 
-    const spreadsheetId = await createPartySpreadsheetInHostDrive(
+    const { spreadsheetId, driveAccessToken } = await createPartySpreadsheetInHostDrive(
       config.googleClientId,
       config.serviceAccountEmail,
       input.title,
+      host.email,
     );
 
     return apiFetch<{ partyCode: string; state: PartyState }>('/api/parties', {
@@ -190,7 +193,7 @@ export const apiClient = {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${host.idToken}`,
       },
-      body: JSON.stringify({ ...input, spreadsheetId }),
+      body: JSON.stringify({ ...input, spreadsheetId, driveAccessToken }),
     });
   },
 
@@ -234,21 +237,54 @@ export const apiClient = {
     return data.state;
   },
 
-  async deleteParty(code: string, host: HostAuthSession): Promise<void> {
+  async deleteParty(
+    code: string,
+    host: HostAuthSession,
+    spreadsheetId?: string,
+  ): Promise<{ driveAccessRevoked: boolean }> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) {
       mockStore.deleteParty(normalized, host);
       removeRecentParty(normalized);
       savePasscode(normalized, '');
-      return;
+      return { driveAccessRevoked: true };
     }
 
-    await apiFetch(`/api/parties/${encodeURIComponent(normalized)}`, {
-      method: 'DELETE',
-      headers: { Authorization: `Bearer ${host.idToken}` },
-    });
+    let cfg: PublicConfig | null = null;
+    try {
+      cfg = await this.getConfig();
+    } catch {
+      cfg = null;
+    }
+    const driveAccessToken = cfg
+      ? await tryRequestDriveFileAccessToken(cfg.googleClientId, host.email)
+      : null;
+
+    const deletedRes = await apiFetch<{ deleted: boolean; partyCode: string; spreadsheetId?: string }>(
+      `/api/parties/${encodeURIComponent(normalized)}`,
+      {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${host.idToken}` },
+      },
+    );
+
+    let driveAccessRevoked = false;
+    const targetSheetId = spreadsheetId || deletedRes.spreadsheetId;
+    if (driveAccessToken && targetSheetId && cfg?.serviceAccountEmail) {
+      try {
+        driveAccessRevoked = await revokeServiceAccountAccessFromSpreadsheet(
+          driveAccessToken,
+          targetSheetId,
+          cfg.serviceAccountEmail,
+        );
+      } catch {
+        driveAccessRevoked = false;
+      }
+    }
+
     removeRecentParty(normalized);
     savePasscode(normalized, '');
+    return { driveAccessRevoked };
   },
 
   async listHostDriveSpreadsheets(
@@ -258,7 +294,7 @@ export const apiClient = {
       return { files: mockStore.listHostDriveSpreadsheets(host) };
     }
     const cfg = await this.getConfig();
-    return listHostDriveSpreadsheets(cfg.googleClientId);
+    return listHostDriveSpreadsheets(cfg.googleClientId, host.email);
   },
 
   async importParty(
@@ -483,12 +519,18 @@ export const apiClient = {
     status: SettlementStatus,
     markedByMemberId: string,
     passcode?: string,
+    authSession?: HostAuthSession | null,
   ): Promise<PartyState> {
     if (IS_MOCK_MODE) {
-      return mockStore.updateSettlementStatus(code, settlementId, status, markedByMemberId);
+      return mockStore.updateSettlementStatus(
+        code,
+        settlementId,
+        status,
+        markedByMemberId,
+        resolveClientAuthKey(authSession),
+      );
     }
-    const headers: Record<string, string> = { 'Content-Type': 'application/json' };
-    if (passcode) headers['X-Party-Passcode'] = passcode;
+    const headers = buildIdentityHeaders(authSession, passcode, true);
     const data = await apiFetch<{ state: PartyState }>(
       `/api/parties/${encodeURIComponent(code)}/settlements/${encodeURIComponent(settlementId)}`,
       {
