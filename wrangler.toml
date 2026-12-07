@@ -1,3 +1,9 @@
-name = "lets-party"
+name = "gaap3"
 pages_build_output_dir = "dist"
 compatibility_date = "2025-01-01"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "gaap3-db"
+database_id = "74719d2b-3be7-4288-9cff-7d4b09fc2bfb"
+migrations_dir = "migrations"

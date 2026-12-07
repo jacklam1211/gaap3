@@ -1,15 +1,13 @@
-import type { SettlementStatus } from '../../../../../shared/types';
+import type { SettlementRecord, SettlementStatus } from '../../../../../shared/types';
 import {
-  findRowIndexById,
-  getValues,
+  getSettlementInDb,
+  hydrateSettlementRow,
+  loadPartyState,
   requirePartyAccess,
   resolveCallerIdentity,
   sanitizePartyStateForClient,
-  updateMasterParty,
-  updateRange,
-  loadPartyState,
-  writeConfigObject,
-} from '../../../_lib/sheets';
+  updateSettlementInDb,
+} from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import { MAX_NOTE_LEN, sanitizeSpreadsheetText } from '../../../_lib/validation';
 
@@ -48,68 +46,31 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'settlementId'> = async
     body.status === 'paid' || body.status === 'confirmed' ? body.status : 'pending';
 
   try {
-    const rowIndex = await findRowIndexById(
-      env,
-      access.master.spreadsheetId,
-      'Settlements',
-      settlementId,
-    );
-    if (!rowIndex) {
-      return errorResponse('Settlement transfer not found', 404);
-    }
-
-    const existing = await getValues(
-      env,
-      access.master.spreadsheetId,
-      `Settlements!A${rowIndex}:I${rowIndex}`,
-    );
-    const row = existing[0];
+    const row = await getSettlementInDb(env, access.party.party_code, settlementId);
     if (!row) {
       return errorResponse('Settlement transfer not found', 404);
     }
 
+    const existing = hydrateSettlementRow(row);
     const now = new Date().toISOString();
     const markedBy =
-      typeof body.markedByMemberId === 'string' ? body.markedByMemberId.trim() : (row[6] ?? '');
+      typeof body.markedByMemberId === 'string' ? body.markedByMemberId.trim() : existing.markedByMemberId;
     const note =
       typeof body.note === 'string'
         ? sanitizeSpreadsheetText(body.note.trim())
-        : sanitizeSpreadsheetText(row[8] ?? '');
-    await updateRange(env, access.master.spreadsheetId, `Settlements!F${rowIndex}:I${rowIndex}`, [
-      [nextStatus, markedBy, now, note],
-    ]);
+        : sanitizeSpreadsheetText(existing.note);
 
-    // Check if all settlements are confirmed -> update party status to settled
-    const state = await loadPartyState(env, access.master);
-    const allConfirmed =
-      state.settlements.length > 0 && state.settlements.every((s) => s.status === 'confirmed');
-    const desiredPartyStatus = allConfirmed ? 'settled' : 'settling';
-    if (
-      state.config.status !== desiredPartyStatus &&
-      (state.config.status === 'settling' || state.config.status === 'settled')
-    ) {
-      await writeConfigObject(env, access.master.spreadsheetId, {
-        ...state.config,
-        status: desiredPartyStatus,
-        updatedAt: now,
-      });
-      await updateMasterParty(env, {
-        ...access.master,
-        status: desiredPartyStatus,
-        updatedAt: now,
-      });
-    }
+    const updatedRecord: SettlementRecord = {
+      ...existing,
+      status: nextStatus,
+      markedByMemberId: markedBy,
+      markedAt: now,
+      note,
+    };
 
+    const updatedPartyRow = await updateSettlementInDb(env, access.party, updatedRecord, now);
     const caller = await resolveCallerIdentity(request, env);
-    const finalState = await loadPartyState(
-      env,
-      {
-        ...access.master,
-        status: desiredPartyStatus,
-        updatedAt: now,
-      },
-      caller?.authKey,
-    );
+    const finalState = await loadPartyState(env, updatedPartyRow, caller?.authKey);
     return jsonResponse({ state: sanitizePartyStateForClient(finalState, caller?.authKey) });
   } catch (err) {
     return serverErrorResponse('PATCH /api/parties/:code/settlements/:settlementId', err, 'Failed to update settlement status');

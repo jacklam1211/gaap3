@@ -1,12 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PartyState } from '../../../../shared/types';
-import {
-  assertValidSpreadsheetId,
-  findActiveMasterPartyRowIndexFromRows,
-  parseMasterRow,
-  sanitizePartyStateForClient,
-  serializeExpenseRow,
-} from '../sheets';
+import { sanitizePartyStateForClient } from '../db';
 import { serverErrorResponse } from '../types';
 import {
   isValidCalendarDate,
@@ -21,7 +15,6 @@ import { buildReceiptHeaders } from '../../parties/[code]/receipts/[receiptId]';
 
 function makeSamplePartyState(): PartyState {
   return {
-    spreadsheetId: '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms',
     hasPasscode: true,
     hostName: 'Alex',
     currentMemberId: 'mem_host',
@@ -50,49 +43,23 @@ function makeSamplePartyState(): PartyState {
   };
 }
 
-describe('assertValidSpreadsheetId (SEC-02)', () => {
-  it('accepts a valid raw Google Spreadsheet ID', () => {
-    const id = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
-    expect(assertValidSpreadsheetId(id)).toBe(id);
-  });
-
-  it('rejects full URLs, path traversal, query/fragment injection, and invalid inputs', () => {
-    const invalidInputs = [
-      '',
-      '   ',
-      'short',
-      'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit',
-      '../abc12345678',
-      'abc12345678/values',
-      'abc12345678?foo=bar',
-      'abc12345678#fragment',
-    ];
-    for (const bad of invalidInputs) {
-      expect(() => assertValidSpreadsheetId(bad)).toThrow('Invalid spreadsheetId format');
-    }
-  });
-});
-
 describe('sanitizePartyStateForClient (SEC-01)', () => {
-  it('preserves spreadsheetId and config.hostSub with isHost=true for the verified host', () => {
+  it('preserves config.hostSub with isHost=true for the verified host', () => {
     const raw = makeSamplePartyState();
     const sanitized = sanitizePartyStateForClient(raw, 'google:google_sub_123456');
 
     expect(sanitized.isHost).toBe(true);
-    expect(sanitized.spreadsheetId).toBe(raw.spreadsheetId);
     expect(sanitized.config.hostSub).toBe(raw.config.hostSub);
   });
 
-  it('redacts spreadsheetId and config.hostSub with isHost=false for guests, other users, and null callers', () => {
+  it('redacts config.hostSub with isHost=false for guests, other users, and null callers', () => {
     const raw = makeSamplePartyState();
     for (const caller of ['guest:abcdef123456', 'google:other_sub_999', null, undefined]) {
       const sanitized = sanitizePartyStateForClient(raw, caller);
       expect(sanitized.isHost).toBe(false);
-      expect(sanitized.spreadsheetId).toBe('');
       expect(sanitized.config.hostSub).toBe('');
     }
     // Original object must remain unmutated
-    expect(raw.spreadsheetId).toBe('1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms');
     expect(raw.config.hostSub).toBe('google_sub_123456');
   });
 });
@@ -116,54 +83,12 @@ describe('buildReceiptHeaders (SEC-03)', () => {
   });
 });
 
-describe('Master Sheet soft-delete helpers (SEC-07)', () => {
-  it('parses legacy 13-column rows as isDeleted=false and 14-column rows accurately', () => {
-    const legacy = parseMasterRow(
-      ['ABCD1234', 'sheet1', 'Trip', 'sub1', 'Alex', 'a@b.com', 'planning', 'single', 'HKD', '', '3', '2026-01-01', '2026-01-02'],
-      2,
-    );
-    expect(legacy.isDeleted).toBe(false);
-    expect(legacy.rowIndex).toBe(2);
-
-    const deleted = parseMasterRow(
-      ['ABCD1234', 'sheet1', 'Trip', 'sub1', 'Alex', 'a@b.com', 'planning', 'single', 'HKD', '', '3', '2026-01-01', '2026-01-02', 'true'],
-      3,
-    );
-    expect(deleted.isDeleted).toBe(true);
-
-    const active = parseMasterRow(
-      ['ABCD1234', 'sheet1', 'Trip', 'sub1', 'Alex', 'a@b.com', 'planning', 'single', 'HKD', '', '3', '2026-01-01', '2026-01-02', 'false'],
-      4,
-    );
-    expect(active.isDeleted).toBe(false);
-  });
-
-  it('skips soft-deleted rows and resolves the active row when a partyCode is re-imported', () => {
-    const rows = [
-      ['TOKYO26', 'sheet_old', 'Tokyo', 'sub1', 'Alex', '', 'active', 'single', 'HKD', '', '2', 't1', 't2', 'true'],
-      ['BBQ999', 'sheet_bbq', 'BBQ', 'sub2', 'Bob', '', 'planning', 'single', 'HKD', '', '1', 't1', 't2', 'false'],
-      ['TOKYO26', 'sheet_new', 'Tokyo', 'sub1', 'Alex', '', 'active', 'single', 'HKD', '', '2', 't1', 't3', 'false'],
-    ];
-
-    expect(findActiveMasterPartyRowIndexFromRows(rows, 'tokyo26')).toBe(4);
-    expect(findActiveMasterPartyRowIndexFromRows(rows, 'BBQ999')).toBe(3);
-  });
-
-  it('returns null when only soft-deleted rows exist for a partyCode', () => {
-    const rows = [
-      ['GONE1234', 'sheet_gone', 'Gone', 'sub1', 'Alex', '', 'planning', 'single', 'HKD', '', '1', 't1', 't2', 'true'],
-    ];
-    expect(findActiveMasterPartyRowIndexFromRows(rows, 'GONE1234')).toBeNull();
-    expect(findActiveMasterPartyRowIndexFromRows(rows, '   ')).toBeNull();
-  });
-});
-
 describe('serverErrorResponse (SEC-08)', () => {
   it('logs raw internal error server-side and returns only a sanitized 500 JSON message', async () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const secretId = '1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms';
-      const internalErr = new Error(`Google Sheets API 403 on ${secretId}`);
+      const secretId = 'internal-db-secret-token';
+      const internalErr = new Error(`D1 query failed on ${secretId}`);
       const res = serverErrorResponse('GET /api/test', internalErr, 'Failed to load party');
 
       expect(res.status).toBe(500);
@@ -282,31 +207,5 @@ describe('sanitizeSpreadsheetText & CSV formula defense (SEC-L4)', () => {
     const twice = sanitizeSpreadsheetText(once);
     expect(once).toBe('\'=IMPORTXML("https://evil.com","//a")');
     expect(twice).toBe(once);
-  });
-
-  it('neutralizes free-text fields in serializeExpenseRow while leaving numeric and JSON fields untouched', () => {
-    const row = serializeExpenseRow({
-      expenseId: 'exp_1',
-      item: '=HYPERLINK("https://evil.example","Click")',
-      paidByMemberId: 'mem_1',
-      originalAmount: '128.50',
-      currency: 'HKD',
-      fxRate: '1',
-      baseAmountMinor: 12850,
-      splitMemberIds: ['mem_1', 'mem_2'],
-      receiptId: '',
-      note: '+1234',
-      createdByMemberId: 'mem_1',
-      createdAt: '2026-12-01T00:00:00.000Z',
-      updatedAt: '2026-12-01T00:00:00.000Z',
-      isDeleted: false,
-    });
-
-    expect(row[1]).toBe('\'=HYPERLINK("https://evil.example","Click")');
-    expect(row[3]).toBe('128.50');
-    expect(row[5]).toBe('1');
-    expect(row[6]).toBe('12850');
-    expect(row[7]).toBe('["mem_1","mem_2"]');
-    expect(row[9]).toBe("'+1234");
   });
 });

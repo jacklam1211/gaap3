@@ -1,16 +1,16 @@
 import type { PartyStatus, SettlementMode } from '../../../../shared/types';
 import { hashPasscode } from '../../_lib/crypto';
-import { verifyHostIdToken } from '../../_lib/googleAuth';
 import {
-  deleteMasterParty,
+  deletePartyInDb,
+  getPartyByCode,
   loadPartyState,
-  lookupMasterParty,
+  parseConfigPayload,
   requirePartyAccess,
   resolveCallerIdentity,
   sanitizePartyStateForClient,
-  updateMasterParty,
-  writeConfigObject,
-} from '../../_lib/sheets';
+  updatePartyInDb,
+} from '../../_lib/db';
+import { verifyHostIdToken } from '../../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../_lib/types';
 import {
   isValidCalendarDate,
@@ -29,7 +29,7 @@ export const onRequestGet: PagesFunction<Env, 'code'> = async ({ request, env, p
 
   try {
     const caller = await resolveCallerIdentity(request, env);
-    const state = await loadPartyState(env, access.master, caller?.authKey);
+    const state = await loadPartyState(env, access.party, caller?.authKey);
     return jsonResponse({ state: sanitizePartyStateForClient(state, caller?.authKey) });
   } catch (err) {
     return serverErrorResponse('GET /api/parties/:code', err, 'Failed to load party');
@@ -53,11 +53,11 @@ export const onRequestPatch: PagesFunction<Env, 'code'> = async ({ request, env,
     return errorResponse('Google Host sign-in required', 401);
   }
 
-  const master = await lookupMasterParty(env, code, true);
-  if (!master) {
+  const party = await getPartyByCode(env, code);
+  if (!party) {
     return errorResponse('Party not found', 404);
   }
-  if (master.hostSub !== host.sub) {
+  if (party.host_sub !== host.sub) {
     return errorResponse('Only the party Host can update settings', 403);
   }
 
@@ -110,48 +110,44 @@ export const onRequestPatch: PagesFunction<Env, 'code'> = async ({ request, env,
   }
 
   try {
-    const state = await loadPartyState(env, master);
     const now = new Date().toISOString();
-    const nextConfig = {
-      ...state.config,
-      title: body.title !== undefined ? sanitizeSpreadsheetText(body.title.trim()) : state.config.title,
+    const existingCfg = parseConfigPayload(party);
+    const nextConfigPayload = {
+      ...existingCfg,
+      title: body.title !== undefined ? sanitizeSpreadsheetText(body.title.trim()) : existingCfg.title,
       description:
         body.description !== undefined
           ? sanitizeSpreadsheetText(body.description.trim())
-          : state.config.description,
-      status: body.status ?? state.config.status,
-      confirmedStartDate: body.confirmedStartDate ?? state.config.confirmedStartDate,
-      confirmedEndDate: body.confirmedEndDate ?? state.config.confirmedEndDate,
-      settlementMode: body.settlementMode ?? state.config.settlementMode,
+          : existingCfg.description,
+      status: body.status ?? existingCfg.status,
+      confirmedStartDate: body.confirmedStartDate ?? existingCfg.confirmedStartDate,
+      confirmedEndDate: body.confirmedEndDate ?? existingCfg.confirmedEndDate,
+      settlementMode: body.settlementMode ?? existingCfg.settlementMode,
       updatedAt: now,
     };
 
-    let nextPasscodeHash = master.passcodeHash;
+    let nextPasscodeHash = party.passcode_hash;
     if (body.passcode === null || body.passcode === '') {
       nextPasscodeHash = '';
     } else if (typeof body.passcode === 'string' && body.passcode.trim()) {
       nextPasscodeHash = await hashPasscode(body.passcode);
     }
 
-    await writeConfigObject(env, master.spreadsheetId, nextConfig);
-    await updateMasterParty(env, {
-      ...master,
-      title: nextConfig.title,
-      status: nextConfig.status,
+    await updatePartyInDb(env, party.party_code, {
+      status: nextConfigPayload.status,
       passcodeHash: nextPasscodeHash,
+      configPayload: nextConfigPayload,
       updatedAt: now,
     });
-    const updated = await loadPartyState(
-      env,
-      {
-        ...master,
-        title: nextConfig.title,
-        status: nextConfig.status,
-        passcodeHash: nextPasscodeHash,
-        updatedAt: now,
-      },
-      `google:${host.sub}`,
-    );
+
+    const updatedPartyRow = {
+      ...party,
+      status: nextConfigPayload.status,
+      passcode_hash: nextPasscodeHash,
+      config_payload: JSON.stringify(nextConfigPayload),
+      updated_at: now,
+    };
+    const updated = await loadPartyState(env, updatedPartyRow, `google:${host.sub}`);
     return jsonResponse({ state: sanitizePartyStateForClient(updated, `google:${host.sub}`) });
   } catch (err) {
     return serverErrorResponse('PATCH /api/parties/:code', err, 'Failed to update party');
@@ -165,20 +161,19 @@ export const onRequestDelete: PagesFunction<Env, 'code'> = async ({ request, env
     return errorResponse('Google Host sign-in required', 401);
   }
 
-  const master = await lookupMasterParty(env, code, true);
-  if (!master) {
+  const party = await getPartyByCode(env, code);
+  if (!party) {
     return errorResponse('Party not found', 404);
   }
-  if (master.hostSub !== host.sub) {
+  if (party.host_sub !== host.sub) {
     return errorResponse('Only the party Host can delete this party', 403);
   }
 
   try {
-    await deleteMasterParty(env, master.partyCode);
+    await deletePartyInDb(env, party.party_code);
     return jsonResponse({
       deleted: true,
-      partyCode: master.partyCode,
-      spreadsheetId: master.spreadsheetId,
+      partyCode: party.party_code,
     });
   } catch (err) {
     return serverErrorResponse('DELETE /api/parties/:code', err, 'Failed to delete party');

@@ -495,7 +495,7 @@ export function PartyPage({ hostSession, onEnsureHostSignIn, onNotify }: PartyPa
           }}
           onDeleteParty={async () => {
             const host = await ensureHost();
-            await apiClient.deleteParty(partyCode, host, state.spreadsheetId);
+            await apiClient.deleteParty(partyCode, host);
             setShowHostModal(false);
             onNotify(t('partyDeleted'));
             navigate('/', { replace: true });

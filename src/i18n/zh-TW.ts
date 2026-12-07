@@ -26,7 +26,7 @@ export const zhTW: TranslationDict = {
 
   // Home
   createPartyCta: '建立新派對',
-  createPartySub: '派對資料儲存於你自己的 Google Drive',
+  createPartySub: '零費用極速群組夾日子與分帳工具',
   joinByCodeLabel: '已有邀請碼？',
   joinByCodePlaceholder: '輸入派對代碼（如 TOKYO26）',
   joinBtn: '加入',
@@ -46,7 +46,7 @@ export const zhTW: TranslationDict = {
   createTitle: '建立新派對',
   step1Title: '1. 派對基本資料',
   step2Title: '2. 夾日子模式',
-  step3Title: '3. 儲存至你的 Google Drive',
+  step3Title: '3. 確認並建立派對',
   partyNameLabel: '派對名稱',
   partyNamePlaceholder: '例：東京跨年之旅',
   partyDescLabel: '備註 / 地點',
@@ -67,9 +67,9 @@ export const zhTW: TranslationDict = {
   confirmedEndLabel: '確定結束日期',
   nextStep: '下一步',
   prevStep: '上一步',
-  createInDriveBtn: '以 Google 登入並建立試算表',
+  createInDriveBtn: '以 Google 登入並建立派對',
   createInMockBtn: '建立派對（示範模式）',
-  creatingSheet: '正在你的 Google Drive 建立試算表...',
+  creatingSheet: '正在建立派對...',
   partyCreatedTitle: '派對已建立！立即分享邀請',
   copyInviteLink: '複製邀請連結',
   openPartyBtn: '進入派對頁面',
@@ -197,7 +197,7 @@ export const zhTW: TranslationDict = {
   deletePartyConfirmDesc:
     '這會將「{title}」（{code}）從 gaap3 移除，並停用所有成員的邀請連結。',
   deletePartyDriveKeptNote:
-    '你 Google Drive 中的試算表會完整保留作為備份，不會被刪除。你隨時可以從首頁重新匯入。',
+    '這會永久刪除此派對的所有資料與收據，刪除後無法復原。',
   partyDeleted: '派對已刪除',
 
   // Import Historical Spreadsheet

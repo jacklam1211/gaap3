@@ -1,12 +1,12 @@
 import type { Member } from '../../../../shared/types';
 import { generateId, pickAvatarColor } from '../../_lib/crypto';
 import {
-  appendRow,
-  getValues,
+  addMemberInDb,
+  listPartyMembers,
+  type MemberProfilePayload,
   requirePartyAccess,
   resolveCallerIdentity,
-  updateMasterParty,
-} from '../../_lib/sheets';
+} from '../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../_lib/types';
 import { MAX_DISPLAY_NAME_LEN, sanitizeSpreadsheetText } from '../../_lib/validation';
 
@@ -18,6 +18,14 @@ function disambiguateName(baseName: string, existingActiveNames: string[]): stri
     suffix++;
   }
   return `${baseName} (${suffix})`;
+}
+
+function parseProfile(raw: string): Partial<MemberProfilePayload> {
+  try {
+    return JSON.parse(raw) as Partial<MemberProfilePayload>;
+  } catch {
+    return {};
+  }
 }
 
 export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, params }) => {
@@ -47,28 +55,28 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
   }
 
   try {
-    const existingRows = await getValues(env, access.master.spreadsheetId, 'Members!A2:H');
+    const existingRows = await listPartyMembers(env, access.party.party_code);
 
     // Idempotent return if this Google user or Guest browser already joined
     const existingRow = existingRows.find(
-      (r) => Boolean(r[0]) && r[5] !== 'false' && r[7] === caller.authKey,
+      (r) => Boolean(r.is_active) && r.auth_key === caller.authKey,
     );
     if (existingRow) {
+      const profile = parseProfile(existingRow.profile_payload);
       const member: Member = {
-        memberId: existingRow[0],
-        displayName: existingRow[1] ?? rawName,
-        isHost: existingRow[2] === 'true',
-        avatarColor: existingRow[3] || '#C2412B',
-        joinedAt: existingRow[4] ?? '',
+        memberId: existingRow.member_id,
+        displayName: profile.displayName ?? rawName,
+        isHost: Boolean(existingRow.is_host),
+        avatarColor: profile.avatarColor || '#C2412B',
+        joinedAt: existingRow.joined_at,
         isActive: true,
         authMode: caller.authMode,
       };
       return jsonResponse({ member }, 200);
     }
 
-    const activeNames = existingRows
-      .filter((r) => Boolean(r[0]) && r[5] !== 'false')
-      .map((r) => r[1] ?? '');
+    const activeRows = existingRows.filter((r) => Boolean(r.is_active));
+    const activeNames = activeRows.map((r) => parseProfile(r.profile_payload).displayName ?? '');
     const finalName = sanitizeSpreadsheetText(disambiguateName(rawName, activeNames));
 
     const now = new Date().toISOString();
@@ -82,23 +90,16 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
       authMode: caller.authMode,
     };
 
-    await appendRow(env, access.master.spreadsheetId, 'Members!A:H', [
-      member.memberId,
-      member.displayName,
-      String(member.isHost),
-      member.avatarColor,
-      member.joinedAt,
-      String(member.isActive),
+    const activeCount = activeRows.length + 1;
+    await addMemberInDb(
+      env,
+      access.party.party_code,
+      member,
       caller.authMode,
       caller.authKey,
-    ]);
-
-    const activeCount = existingRows.filter((r) => Boolean(r[0]) && r[5] !== 'false').length + 1;
-    await updateMasterParty(env, {
-      ...access.master,
-      memberCount: activeCount,
-      updatedAt: now,
-    });
+      activeCount,
+      now,
+    );
 
     return jsonResponse({ member }, 201);
   } catch (err) {

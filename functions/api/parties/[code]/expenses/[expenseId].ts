@@ -1,12 +1,12 @@
 import type { Expense } from '../../../../../shared/types';
 import {
-  findRowIndexById,
-  getValues,
-  loadPartyState,
+  getExpenseInDb,
+  hydrateExpenseRow,
+  parseConfigPayload,
   requirePartyAccess,
-  serializeExpenseRow,
-  updateRange,
-} from '../../../_lib/sheets';
+  softDeleteExpenseInDb,
+  updateExpenseInDb,
+} from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import {
   MAX_ITEM_LEN,
@@ -27,6 +27,10 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'expenseId'> = async ({
   const expenseId = String(params.expenseId ?? '');
   const access = await requirePartyAccess(request, env, code);
   if ('challenge' in access) return access.challenge;
+
+  if (access.party.status === 'settling' || access.party.status === 'settled') {
+    return errorResponse('Expenses are locked during settlement', 409);
+  }
 
   let body: Partial<Record<keyof Expense, unknown>>;
   try {
@@ -119,17 +123,13 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'expenseId'> = async ({
   }
 
   try {
-    const state = await loadPartyState(env, access.master);
-    if (state.config.status === 'settling' || state.config.status === 'settled') {
-      return errorResponse('Expenses are locked during settlement', 409);
-    }
-
-    const existing = state.expenses.find((e) => e.expenseId === expenseId);
-    const rowIndex = await findRowIndexById(env, access.master.spreadsheetId, 'Expenses', expenseId);
-    if (!existing || !rowIndex) {
+    const row = await getExpenseInDb(env, access.party.party_code, expenseId);
+    if (!row) {
       return errorResponse('Expense not found', 404);
     }
 
+    const cfg = parseConfigPayload(access.party);
+    const existing = hydrateExpenseRow(row, cfg.baseCurrency);
     const updated: Expense = {
       ...existing,
       item: nextItem ?? existing.item,
@@ -143,12 +143,7 @@ export const onRequestPatch: PagesFunction<Env, 'code' | 'expenseId'> = async ({
       updatedAt: new Date().toISOString(),
     };
 
-    await updateRange(
-      env,
-      access.master.spreadsheetId,
-      `Expenses!A${rowIndex}:N${rowIndex}`,
-      [serializeExpenseRow(updated)],
-    );
+    await updateExpenseInDb(env, access.party.party_code, updated);
     return jsonResponse({ expense: updated });
   } catch (err) {
     return serverErrorResponse('PATCH /api/parties/:code/expenses/:expenseId', err, 'Failed to update expense');
@@ -165,24 +160,17 @@ export const onRequestDelete: PagesFunction<Env, 'code' | 'expenseId'> = async (
   const access = await requirePartyAccess(request, env, code);
   if ('challenge' in access) return access.challenge;
 
+  if (access.party.status === 'settling' || access.party.status === 'settled') {
+    return errorResponse('Expenses are locked during settlement', 409);
+  }
+
   try {
-    const state = await loadPartyState(env, access.master);
-    if (state.config.status === 'settling' || state.config.status === 'settled') {
-      return errorResponse('Expenses are locked during settlement', 409);
-    }
-
-    const rowIndex = await findRowIndexById(env, access.master.spreadsheetId, 'Expenses', expenseId);
-    if (!rowIndex) {
-      return errorResponse('Expense not found', 404);
-    }
-    const rows = await getValues(env, access.master.spreadsheetId, `Expenses!A${rowIndex}:N${rowIndex}`);
-    if (!rows[0]) {
+    const row = await getExpenseInDb(env, access.party.party_code, expenseId);
+    if (!row) {
       return errorResponse('Expense not found', 404);
     }
 
-    await updateRange(env, access.master.spreadsheetId, `Expenses!M${rowIndex}:N${rowIndex}`, [
-      [new Date().toISOString(), 'true'],
-    ]);
+    await softDeleteExpenseInDb(env, access.party.party_code, expenseId, new Date().toISOString());
     return jsonResponse({ deleted: true, expenseId });
   } catch (err) {
     return serverErrorResponse('DELETE /api/parties/:code/expenses/:expenseId', err, 'Failed to delete expense');

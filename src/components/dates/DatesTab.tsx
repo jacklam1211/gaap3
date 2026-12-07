@@ -46,7 +46,7 @@ function shortDayLabel(iso: string, locale: string): { day: string; month: strin
 
 type DragAction = 'add' | 'remove';
 
-const SWIPE_HINT_STORAGE_KEY = 'lets_party_seen_swipe_hint';
+const SWIPE_HINT_STORAGE_KEY = 'gaap3_seen_swipe_hint';
 
 export function DatesTab({
   state,

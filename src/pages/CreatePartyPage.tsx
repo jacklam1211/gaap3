@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import QRCode from 'qrcode';
 import { ArrowLeft, Calendar, CalendarCheck2, CalendarRange, Check, Copy, Sparkles } from 'lucide-react';
 import { CURRENCY_META, SUPPORTED_CURRENCIES } from '@shared/currencies';
-import type { DateMode, PublicConfig } from '@shared/types';
+import type { DateMode } from '@shared/types';
 import { ConfettiBurst } from '@/components/common/ConfettiBurst';
 import { useI18n } from '@/i18n';
 import { apiClient, IS_MOCK_MODE, savePasscode } from '@/services/apiClient';
@@ -31,7 +31,6 @@ export function CreatePartyPage({
   const navigate = useNavigate();
 
   const [step, setStep] = useState<1 | 2 | 3>(1);
-  const [publicConfig, setPublicConfig] = useState<PublicConfig | null>(null);
 
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
@@ -51,10 +50,6 @@ export function CreatePartyPage({
   const [createdQrUrl, setCreatedQrUrl] = useState('');
 
   useEffect(() => {
-    apiClient.getConfig().then(setPublicConfig).catch(() => {});
-  }, []);
-
-  useEffect(() => {
     if (!createdCode) return;
     const inviteUrl = `${window.location.origin}/p/${createdCode}`;
     QRCode.toDataURL(inviteUrl, {
@@ -71,8 +66,7 @@ export function CreatePartyPage({
     setSubmitting(true);
     try {
       const host = hostSession ?? (await onEnsureHostSignIn());
-      const cfg = publicConfig ?? (await apiClient.getConfig());
-      const result = await apiClient.createParty(host, cfg, {
+      const result = await apiClient.createParty(host, {
         title,
         description,
         dateMode,

@@ -1,11 +1,10 @@
 import {
-  appendRow,
-  batchGetValues,
-  findRowIndexById,
+  listPartyMembers,
+  parseConfigPayload,
   requirePartyAccess,
   resolveCallerIdentity,
-  updateRange,
-} from '../../../_lib/sheets';
+  upsertAvailabilityInDb,
+} from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import { validateAvailabilityDates } from '../../../_lib/validation';
 
@@ -32,59 +31,31 @@ export const onRequestPut: PagesFunction<Env, 'code' | 'memberId'> = async ({
   }
 
   try {
-    const data = await batchGetValues(env, access.master.spreadsheetId, [
-      'Config!A2:B',
-      'Members!A2:H',
-    ]);
-    const cfgMap = new Map<string, string>();
-    for (const row of data['Config!A2:B'] ?? []) {
-      if (row[0]) cfgMap.set(row[0], row[1] ?? '');
-    }
-
-    const memberRows = data['Members!A2:H'] ?? [];
-    const targetRow = memberRows.find((r) => r[0] === memberId && r[5] !== 'false');
+    const memberRows = await listPartyMembers(env, access.party.party_code);
+    const targetRow = memberRows.find((r) => r.member_id === memberId && Boolean(r.is_active));
     if (!targetRow) {
       return errorResponse('Member not found', 404);
     }
-    const storedAuthKey = targetRow[7] ?? '';
-    const isHostCaller = caller.googleUser?.sub === access.master.hostSub;
+
+    const storedAuthKey = targetRow.auth_key ?? '';
+    const isHostCaller = caller.googleUser?.sub === access.party.host_sub;
     if (storedAuthKey && storedAuthKey !== caller.authKey && !isHostCaller) {
       return errorResponse('You can only edit your own availability', 403);
     }
 
+    const cfg = parseConfigPayload(access.party);
     const validatedDates = validateAvailabilityDates(
       body.dates,
-      cfgMap.get('candidateStartDate'),
-      cfgMap.get('candidateEndDate'),
+      cfg.candidateStartDate,
+      cfg.candidateEndDate,
     );
     if (!validatedDates.ok) {
       return errorResponse(validatedDates.error, 400);
     }
+
     const cleanDates = validatedDates.dates;
     const now = new Date().toISOString();
-
-    const existingRow = await findRowIndexById(
-      env,
-      access.master.spreadsheetId,
-      'Availability',
-      memberId,
-    );
-    const datesJson = JSON.stringify(cleanDates);
-
-    if (existingRow) {
-      await updateRange(
-        env,
-        access.master.spreadsheetId,
-        `Availability!A${existingRow}:C${existingRow}`,
-        [[memberId, datesJson, now]],
-      );
-    } else {
-      await appendRow(env, access.master.spreadsheetId, 'Availability!A:C', [
-        memberId,
-        datesJson,
-        now,
-      ]);
-    }
+    await upsertAvailabilityInDb(env, access.party.party_code, memberId, cleanDates, now);
 
     return jsonResponse({
       availability: {

@@ -1,4 +1,4 @@
-# Let's Party — Visual Design System (`DESIGN.md`)
+# gaap3 — Visual Design System (`DESIGN.md`)
 
 **Visual World:** Dreamy Japanese Summer Film (Airy, Sunlit, Effortless)  
 **Mode:** Operate (mobile-first group coordination, date finding, expense logging, settlement checklist)  

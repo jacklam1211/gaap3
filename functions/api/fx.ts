@@ -20,7 +20,7 @@ export const onRequestGet: PagesFunction<Env> = async ({ request }) => {
   }
 
   const cache = caches.default;
-  const cacheKey = new Request(`https://cache.lets-party.internal/fx/${from}/${to}`);
+  const cacheKey = new Request(`https://cache.gaap3.internal/fx/${from}/${to}`);
   const cached = await cache.match(cacheKey);
   if (cached) {
     return cached;

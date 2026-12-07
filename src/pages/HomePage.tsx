@@ -1,9 +1,8 @@
 import { useEffect, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
-import { ArrowRight, CalendarRange, FileSpreadsheet, Lock, Plus, RotateCcw, Sun, Trash2, Users } from 'lucide-react';
+import { ArrowRight, CalendarRange, Lock, Plus, RotateCcw, Sun, Trash2, Users } from 'lucide-react';
 import type { PartyStatus, PartySummary } from '@shared/types';
 import { DeletePartyConfirmModal } from '@/components/party/DeletePartyConfirmModal';
-import { ImportPartyModal } from '@/components/party/ImportPartyModal';
 import { useI18n } from '@/i18n';
 import {
   apiClient,
@@ -29,7 +28,6 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
   const [hosted, setHosted] = useState<PartySummary[]>([]);
   const [loadingHosted, setLoadingHosted] = useState(false);
   const [deletingTarget, setDeletingTarget] = useState<PartySummary | null>(null);
-  const [importSession, setImportSession] = useState<HostAuthSession | null>(null);
   const [demoParties, setDemoParties] = useState<PartySummary[]>(() =>
     IS_MOCK_MODE ? mockStore.getSeedPartySummaries() : [],
   );
@@ -103,7 +101,7 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
         <div className="relative z-10 space-y-4">
           <div className="inline-flex items-center gap-1.5 rounded-full bg-white/75 border border-white px-3 py-1 text-xs font-bold text-[#5C6B7F] backdrop-blur-xs">
             <Sun className="h-3.5 w-3.5 text-[#C2412B]" />
-            <span>$0 Serverless · Google Drive</span>
+            <span>$0 Serverless · Cloudflare D1</span>
           </div>
 
           <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight leading-snug max-w-xl text-[#232B38]">
@@ -118,21 +116,6 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
               <Plus className="h-4 w-4 stroke-[2.75]" />
               <span>{t('createPartyCta')}</span>
             </Link>
-            <button
-              type="button"
-              onClick={async () => {
-                try {
-                  const session = await onEnsureHostSignIn();
-                  setImportSession(session);
-                } catch (err) {
-                  onNotify(err instanceof Error ? err.message : 'Google Sign-In cancelled');
-                }
-              }}
-              className="tap-pop inline-flex items-center justify-center gap-2 rounded-2xl border border-white bg-white/80 px-4 py-3.5 text-sm font-extrabold text-[#232B38] shadow-xs backdrop-blur-xs hover:bg-white"
-            >
-              <FileSpreadsheet className="h-4 w-4 text-[#1E5E52]" />
-              <span>{t('importPartyCta')}</span>
-            </button>
           </div>
           <div className="text-xs text-[#5C6B7F] font-semibold px-1">
             {t('createPartySub')}
@@ -296,7 +279,7 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
           onConfirm={async () => {
             const host = await onEnsureHostSignIn();
             const deletedCode = deletingTarget.partyCode;
-            await apiClient.deleteParty(deletedCode, host, deletingTarget.spreadsheetId);
+            await apiClient.deleteParty(deletedCode, host);
             setHosted((prev) => prev.filter((item) => item.partyCode !== deletedCode));
             setRecent(getRecentParties());
             if (IS_MOCK_MODE) {
@@ -306,30 +289,6 @@ export function HomePage({ hostSession, onEnsureHostSignIn, onNotify }: HomePage
             onNotify(t('partyDeleted'));
           }}
           onClose={() => setDeletingTarget(null)}
-        />
-      )}
-
-      {importSession && (
-        <ImportPartyModal
-          hostSession={importSession}
-          activeSpreadsheetIds={hosted.map((p) => p.spreadsheetId)}
-          onImported={async ({ partyCode, codeChanged }) => {
-            try {
-              const refreshed = await apiClient.getMyParties(importSession);
-              setHosted(refreshed);
-            } catch {
-              // ignore refresh failure; navigation below still opens the imported party
-            }
-            if (IS_MOCK_MODE) {
-              setDemoParties(mockStore.getSeedPartySummaries());
-            }
-            setImportSession(null);
-            onNotify(
-              t(codeChanged ? 'partyImportedNewCode' : 'partyImported', { code: partyCode }),
-            );
-            navigate(`/p/${partyCode}`);
-          }}
-          onClose={() => setImportSession(null)}
         />
       )}
     </main>

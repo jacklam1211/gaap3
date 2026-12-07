@@ -24,7 +24,7 @@ export const en = {
 
   // Home
   createPartyCta: 'Create a Party',
-  createPartySub: 'Stores party data in your own Google Drive',
+  createPartySub: 'Fast $0 serverless party planner & expense splitter',
   joinByCodeLabel: 'Have an invite code?',
   joinByCodePlaceholder: 'Enter code (e.g. TOKYO26)',
   joinBtn: 'Join',
@@ -44,7 +44,7 @@ export const en = {
   createTitle: 'Create a New Party',
   step1Title: '1. Party Basics',
   step2Title: '2. Date Planning Mode',
-  step3Title: '3. Save to Your Google Drive',
+  step3Title: '3. Confirm & Create Party',
   partyNameLabel: 'Party Name',
   partyNamePlaceholder: 'e.g. Tokyo Year-End Trip',
   partyDescLabel: 'Description / Notes',
@@ -65,9 +65,9 @@ export const en = {
   confirmedEndLabel: 'Confirmed End Date',
   nextStep: 'Next',
   prevStep: 'Back',
-  createInDriveBtn: 'Sign in with Google & Create in My Drive',
+  createInDriveBtn: 'Sign in with Google & Create Party',
   createInMockBtn: 'Create Party (Demo Mode)',
-  creatingSheet: 'Creating spreadsheet in your Google Drive...',
+  creatingSheet: 'Creating your party...',
   partyCreatedTitle: 'Party Ready! Share the Invite',
   copyInviteLink: 'Copy Invite Link',
   openPartyBtn: 'Open Party Workspace',
@@ -195,7 +195,7 @@ export const en = {
   deletePartyConfirmDesc:
     'This removes "{title}" ({code}) from gaap3 and disables its invite link for all members.',
   deletePartyDriveKeptNote:
-    'Your Google Sheet in Google Drive will remain untouched as a backup. You can re-import it anytime from Home.',
+    'This permanently deletes the party, expenses, and receipts from gaap3 and cannot be undone.',
   partyDeleted: 'Party deleted',
 
   // Import Historical Spreadsheet

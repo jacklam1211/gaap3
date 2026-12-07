@@ -3,7 +3,7 @@ import type { Locale } from '@shared/types';
 import { en, type TranslationDict } from './en';
 import { zhTW } from './zh-TW';
 
-const LOCALE_STORAGE_KEY = 'lets_party_locale';
+const LOCALE_STORAGE_KEY = 'gaap3_locale';
 
 function detectDefaultLocale(): Locale {
   const saved = localStorage.getItem(LOCALE_STORAGE_KEY);

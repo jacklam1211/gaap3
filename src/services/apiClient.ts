@@ -1,4 +1,3 @@
-import { extractSpreadsheetId } from '@shared/spreadsheetId';
 import type {
   AvailabilityRecord,
   DateMode,
@@ -13,22 +12,14 @@ import type {
   SettlementMode,
   SettlementStatus,
 } from '@shared/types';
-import {
-  createPartySpreadsheetInHostDrive,
-  listHostDriveSpreadsheets,
-  revokeServiceAccountAccessFromSpreadsheet,
-  shareSpreadsheetWithServiceAccount,
-  tryRequestDriveFileAccessToken,
-  type DriveSpreadsheetFile,
-  type HostAuthSession,
-} from './googleDrive';
+import type { HostAuthSession } from './googleDrive';
 import { createDemoHostSession, mockStore } from './mockStore';
 
 export const IS_MOCK_MODE = import.meta.env.VITE_MOCK_MODE === 'true';
 
-const HOST_SESSION_KEY = 'lets_party_host_session';
-const RECENT_PARTIES_KEY = 'lets_party_recent_parties';
-const GUEST_TOKEN_KEY = 'lets_party_guest_token';
+const HOST_SESSION_KEY = 'gaap3_host_session';
+const RECENT_PARTIES_KEY = 'gaap3_recent_parties';
+const GUEST_TOKEN_KEY = 'gaap3_guest_token';
 
 export interface RecentPartyItem {
   partyCode: string;
@@ -113,11 +104,11 @@ function resolveClientAuthKey(authSession?: HostAuthSession | null): string {
 }
 
 export function getSavedPasscode(partyCode: string): string {
-  return localStorage.getItem(`lets_party_passcode_${partyCode.toUpperCase()}`) ?? '';
+  return localStorage.getItem(`gaap3_passcode_${partyCode.toUpperCase()}`) ?? '';
 }
 
 export function savePasscode(partyCode: string, passcode: string): void {
-  const key = `lets_party_passcode_${partyCode.toUpperCase()}`;
+  const key = `gaap3_passcode_${partyCode.toUpperCase()}`;
   if (!passcode) localStorage.removeItem(key);
   else localStorage.setItem(key, passcode);
 }
@@ -162,7 +153,6 @@ export const apiClient = {
 
   async createParty(
     host: HostAuthSession,
-    config: PublicConfig,
     input: {
       title: string;
       description?: string;
@@ -180,20 +170,13 @@ export const apiClient = {
       return mockStore.createParty(host, input);
     }
 
-    const { spreadsheetId, driveAccessToken } = await createPartySpreadsheetInHostDrive(
-      config.googleClientId,
-      config.serviceAccountEmail,
-      input.title,
-      host.email,
-    );
-
     return apiFetch<{ partyCode: string; state: PartyState }>('/api/parties', {
       method: 'POST',
       headers: {
         'Content-Type': 'application/json',
         Authorization: `Bearer ${host.idToken}`,
       },
-      body: JSON.stringify({ ...input, spreadsheetId, driveAccessToken }),
+      body: JSON.stringify(input),
     });
   },
 
@@ -237,30 +220,16 @@ export const apiClient = {
     return data.state;
   },
 
-  async deleteParty(
-    code: string,
-    host: HostAuthSession,
-    spreadsheetId?: string,
-  ): Promise<{ driveAccessRevoked: boolean }> {
+  async deleteParty(code: string, host: HostAuthSession): Promise<void> {
     const normalized = code.trim().toUpperCase();
     if (IS_MOCK_MODE) {
       mockStore.deleteParty(normalized, host);
       removeRecentParty(normalized);
       savePasscode(normalized, '');
-      return { driveAccessRevoked: true };
+      return;
     }
 
-    let cfg: PublicConfig | null = null;
-    try {
-      cfg = await this.getConfig();
-    } catch {
-      cfg = null;
-    }
-    const driveAccessToken = cfg
-      ? await tryRequestDriveFileAccessToken(cfg.googleClientId, host.email)
-      : null;
-
-    const deletedRes = await apiFetch<{ deleted: boolean; partyCode: string; spreadsheetId?: string }>(
+    await apiFetch<{ deleted: boolean; partyCode: string }>(
       `/api/parties/${encodeURIComponent(normalized)}`,
       {
         method: 'DELETE',
@@ -268,92 +237,8 @@ export const apiClient = {
       },
     );
 
-    let driveAccessRevoked = false;
-    const targetSheetId = spreadsheetId || deletedRes.spreadsheetId;
-    if (driveAccessToken && targetSheetId && cfg?.serviceAccountEmail) {
-      try {
-        driveAccessRevoked = await revokeServiceAccountAccessFromSpreadsheet(
-          driveAccessToken,
-          targetSheetId,
-          cfg.serviceAccountEmail,
-        );
-      } catch {
-        driveAccessRevoked = false;
-      }
-    }
-
     removeRecentParty(normalized);
     savePasscode(normalized, '');
-    return { driveAccessRevoked };
-  },
-
-  async listHostDriveSpreadsheets(
-    host: HostAuthSession,
-  ): Promise<{ files: DriveSpreadsheetFile[]; accessToken?: string }> {
-    if (IS_MOCK_MODE) {
-      return { files: mockStore.listHostDriveSpreadsheets(host) };
-    }
-    const cfg = await this.getConfig();
-    return listHostDriveSpreadsheets(cfg.googleClientId, host.email);
-  },
-
-  async importParty(
-    host: HostAuthSession,
-    spreadsheetIdOrUrl: string,
-    options?: { passcode?: string; driveAccessToken?: string },
-  ): Promise<{ partyCode: string; state: PartyState; codeChanged: boolean }> {
-    const trimmedPasscode = options?.passcode?.trim() || undefined;
-    if (IS_MOCK_MODE) {
-      const res = mockStore.importParty(host, spreadsheetIdOrUrl, trimmedPasscode);
-      if (trimmedPasscode) {
-        savePasscode(res.partyCode, trimmedPasscode);
-      }
-      return res;
-    }
-
-    const doRequest = () =>
-      apiFetch<{ partyCode: string; state: PartyState; codeChanged: boolean }>(
-        '/api/parties/import',
-        {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${host.idToken}`,
-          },
-          body: JSON.stringify({
-            spreadsheetId: spreadsheetIdOrUrl,
-            passcode: trimmedPasscode,
-          }),
-        },
-      );
-
-    let res: { partyCode: string; state: PartyState; codeChanged: boolean };
-    try {
-      res = await doRequest();
-    } catch (err) {
-      const e = err as Error & { status?: number; code?: string };
-      if (e.status === 403 && e.code === 'SHEET_ACCESS_DENIED' && options?.driveAccessToken) {
-        const extractedId = extractSpreadsheetId(spreadsheetIdOrUrl);
-        if (extractedId) {
-          const cfg = await this.getConfig();
-          await shareSpreadsheetWithServiceAccount(
-            options.driveAccessToken,
-            extractedId,
-            cfg.serviceAccountEmail,
-          );
-          res = await doRequest();
-        } else {
-          throw err;
-        }
-      } else {
-        throw err;
-      }
-    }
-
-    if (trimmedPasscode) {
-      savePasscode(res.partyCode, trimmedPasscode);
-    }
-    return res;
   },
 
   async addMember(

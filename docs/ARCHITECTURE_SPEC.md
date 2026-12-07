@@ -1,4 +1,4 @@
-# Let's Party — Architecture & Design Specification
+# gaap3 — Architecture & Design Specification
 
 > **Status:** Design Specification (Pre-Implementation)  
 > **Architecture Goal:** Zero-dollar ($0/month) serverless web app using React + Cloudflare Pages + Google Drive & Google Sheets as the database.  
@@ -8,7 +8,7 @@
 
 ## 1. Product Overview & Agreed Decisions
 
-**Let's Party** helps a group of friends coordinate a gathering from start to finish in three connected stages:
+**gaap3** helps a group of friends coordinate a gathering from start to finish in three connected stages:
 1. **Find a Suitable Date** — Host defines a candidate date window (or skips directly if dates are already confirmed); Joiners mark their available dates and the app auto-highlights the best single dates or continuous date ranges.
 2. **Start the Party (Log Expenses)** — Members log shared expenses in any currency, select who splits each item, and optionally attach compressed receipt photos.
 3. **End the Party (Settle Up)** — The app calculates exact balances, defaults to **simplified debt (minimum transfers)** with a toggle for **direct pairwise breakdown**, tracks Paid/Confirmed status, and generates a one-tap summary for WhatsApp/Telegram.
@@ -372,7 +372,7 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 
 **English (`en`):**
 ```text
-🎉 Let's Party — Tokyo BBQ
+🎉 gaap3 — Tokyo BBQ
 📅 Confirmed: Dec 24 – Dec 25, 2026
 💰 Total Spent: HK$39.00 (3 people)
 
@@ -380,12 +380,12 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 • C → A: HK$13.00 [Pending]
 • B → A: HK$4.00 [Paid ✅]
 
-🔗 View receipts & details: https://letsparty.pages.dev/p/K7M9P2XQ
+🔗 View receipts & details: https://gaap3.pages.dev/p/K7M9P2XQ
 ```
 
 **Traditional Chinese (`zh-TW`):**
 ```text
-🎉 Let's Party — 東京燒肉派對
+🎉 gaap3 — 東京燒肉派對
 📅 已確定日期：2026年12月24日 – 12月25日
 💰 總開支：HK$39.00（3 人）
 
@@ -393,7 +393,7 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 • C → A：HK$13.00 [未付款]
 • B → A：HK$4.00 [已付款 ✅]
 
-🔗 查看收據及明細：https://letsparty.pages.dev/p/K7M9P2XQ
+🔗 查看收據及明細：https://gaap3.pages.dev/p/K7M9P2XQ
 ```
 
 ---
@@ -403,7 +403,7 @@ For each expense `e` paid by `P` and split among `S` participants (where `m ∈ 
 ### 6.1 Proposed Project Structure
 
 ```text
-lets-party/
+gaap3/
 ├── docs/
 │   └── ARCHITECTURE_SPEC.md
 ├── shared/                     # Pure TS types, currency meta, date & settlement algorithms
@@ -462,7 +462,7 @@ lets-party/
 ### 6.2 Key UX Flows (Mobile-First, Vibrant & Playful)
 
 1. **Home (`/`)**:
-   - Top bar with **"Let's Party"**, language toggle (`EN / 繁中`), and **"Host Sign In"** (Google button).
+   - Top bar with **"gaap3"**, language toggle (`EN / 繁中`), and **"Host Sign In"** (Google button).
    - Quick **"Join by Code"** input + **"Create a Party"** primary CTA.
    - **Recent Parties** (from `localStorage`) for Joiners returning without login.
    - **My Hosted Parties** (from `GET /api/my-parties`) when Host is signed in.
@@ -508,11 +508,11 @@ Setting `VITE_MOCK_MODE=true` routes `apiClient` to `mockStore.ts` backed by `lo
 ## 8. Zero-Dollar Setup & Deployment Checklist
 
 1. **Google Cloud Console (No Billing Account Required)**:
-   - Create a GCP project (e.g., `lets-party-prod`).
+   - Create a GCP project (e.g., `gaap3-prod`).
    - Enable **Google Sheets API** and **Google Drive API**.
    - Configure **OAuth Consent Screen** (External, Testing/Production): add scopes `openid`, `email`, `profile`, and `https://www.googleapis.com/auth/drive.file`.
    - Create **OAuth 2.0 Client ID** (Web application): add Authorized JavaScript Origins (`http://localhost:5173`, `https://<your-project>.pages.dev`).
-   - Create a **Service Account** (e.g., `lets-party-bot@<project>.iam.gserviceaccount.com`) and download its JSON key (`client_email` and `private_key`).
+   - Create a **Service Account** (e.g., `gaap3-bot@<project>.iam.gserviceaccount.com`) and download its JSON key (`client_email` and `private_key`).
 2. **Developer's Master Spreadsheet**:
    - Create a blank Google Sheet in your own Drive, rename Sheet1 to `Parties`, add header row `A1:M1` (`partyCode`, `spreadsheetId`, `title`, `hostSub`, `hostName`, `hostEmail`, `status`, `dateMode`, `baseCurrency`, `passcodeHash`, `memberCount`, `createdAt`, `updatedAt`).
    - Share the Master Spreadsheet with the Service Account email as **Editor**.

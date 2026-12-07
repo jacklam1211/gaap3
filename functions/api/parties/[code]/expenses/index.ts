@@ -1,11 +1,6 @@
 import type { Expense, ReceiptChunkPayload } from '../../../../../shared/types';
 import { generateId } from '../../../_lib/crypto';
-import {
-  appendRow,
-  loadPartyState,
-  requirePartyAccess,
-  serializeExpenseRow,
-} from '../../../_lib/sheets';
+import { createExpenseInDb, requirePartyAccess } from '../../../_lib/db';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 import {
   MAX_ITEM_LEN,
@@ -35,6 +30,10 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
   const code = String(params.code ?? '');
   const access = await requirePartyAccess(request, env, code);
   if ('challenge' in access) return access.challenge;
+
+  if (access.party.status === 'settling' || access.party.status === 'settled') {
+    return errorResponse('Expenses are locked during settlement', 409);
+  }
 
   let body: CreateExpenseBody;
   try {
@@ -100,47 +99,23 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
     return errorResponse('Invalid createdByMemberId', 400);
   }
 
-  let validatedReceipt: { mimeType: 'image/webp' | 'image/jpeg'; byteSize: number; chunks: string[] } | null = null;
+  let validatedReceipt: ReceiptChunkPayload | undefined;
   if (body.receipt !== undefined) {
     const check = validateReceiptPayload(body.receipt);
     if (!check.ok) {
       return errorResponse(check.error, check.status);
     }
-    validatedReceipt = { mimeType: check.mimeType, byteSize: check.byteSize, chunks: check.chunks };
+    validatedReceipt = {
+      mimeType: check.mimeType,
+      byteSize: check.byteSize,
+      chunks: check.chunks,
+    };
   }
 
   try {
-    const state = await loadPartyState(env, access.master);
-    if (state.config.status === 'settling' || state.config.status === 'settled') {
-      return errorResponse('Expenses are locked during settlement', 409);
-    }
-
     const now = new Date().toISOString();
     const expenseId = generateId('exp');
-    let receiptId = '';
-
-    if (validatedReceipt) {
-      receiptId = generateId('rcp');
-      const chunks = [
-        validatedReceipt.chunks[0] ?? '',
-        validatedReceipt.chunks[1] ?? '',
-        validatedReceipt.chunks[2] ?? '',
-        validatedReceipt.chunks[3] ?? '',
-      ];
-      await appendRow(env, access.master.spreadsheetId, 'Receipts!A:K', [
-        receiptId,
-        expenseId,
-        validatedReceipt.mimeType,
-        validatedReceipt.byteSize,
-        validatedReceipt.chunks.length,
-        chunks[0],
-        chunks[1],
-        chunks[2],
-        chunks[3],
-        createdByRaw,
-        now,
-      ]);
-    }
+    const receiptId = validatedReceipt ? generateId('rcp') : '';
 
     const expense: Expense = {
       expenseId,
@@ -159,7 +134,7 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
       isDeleted: false,
     };
 
-    await appendRow(env, access.master.spreadsheetId, 'Expenses!A:N', serializeExpenseRow(expense));
+    await createExpenseInDb(env, access.party.party_code, expense, validatedReceipt);
     return jsonResponse({ expense }, 201);
   } catch (err) {
     return serverErrorResponse('POST /api/parties/:code/expenses', err, 'Failed to create expense');

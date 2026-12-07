@@ -1,16 +1,14 @@
 import { computePairwiseTransfers, computeSimplifiedTransfers } from '../../../../../shared/settlement';
-import type { SettlementMode, SettlementRecord } from '../../../../../shared/types';
+import type { PartyStatus, SettlementMode, SettlementRecord } from '../../../../../shared/types';
 import { generateId } from '../../../_lib/crypto';
-import { verifyHostIdToken } from '../../../_lib/googleAuth';
 import {
-  getValues,
+  getPartyByCode,
   loadPartyState,
-  lookupMasterParty,
+  parseConfigPayload,
+  replaceSettlementsAndLockInDb,
   sanitizePartyStateForClient,
-  updateMasterParty,
-  updateRange,
-  writeConfigObject,
-} from '../../../_lib/sheets';
+} from '../../../_lib/db';
+import { verifyHostIdToken } from '../../../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 
 export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, params }) => {
@@ -21,11 +19,11 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
   }
 
   try {
-    const master = await lookupMasterParty(env, code, true);
-    if (!master) {
+    const party = await getPartyByCode(env, code);
+    if (!party) {
       return errorResponse('Party not found', 404);
     }
-    if (master.hostSub !== host.sub) {
+    if (party.host_sub !== host.sub) {
       return errorResponse('Only the Host can finalize settlement', 403);
     }
 
@@ -36,7 +34,7 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
       body = {};
     }
 
-    const state = await loadPartyState(env, master);
+    const state = await loadPartyState(env, party);
     const mode: SettlementMode = body.mode === 'pairwise' ? 'pairwise' : 'simplified';
     const transfers =
       mode === 'pairwise'
@@ -56,60 +54,30 @@ export const onRequestPost: PagesFunction<Env, 'code'> = async ({ request, env, 
       note: '',
     }));
 
-    const existingRows = await getValues(env, master.spreadsheetId, 'Settlements!A2:I');
-    const clearRowsNeeded = Math.max(existingRows.length, records.length);
-    const paddedRows: string[][] = [];
-    for (let i = 0; i < clearRowsNeeded; i++) {
-      const r = records[i];
-      if (r) {
-        paddedRows.push([
-          r.settlementId,
-          r.fromMemberId,
-          r.toMemberId,
-          String(r.amountMinor),
-          r.mode,
-          r.status,
-          r.markedByMemberId,
-          r.markedAt,
-          r.note,
-        ]);
-      } else {
-        paddedRows.push(['', '', '', '', '', '', '', '', '']);
-      }
-    }
-
-    if (paddedRows.length > 0) {
-      await updateRange(
-        env,
-        master.spreadsheetId,
-        `Settlements!A2:I${paddedRows.length + 1}`,
-        paddedRows,
-      );
-    }
-
-    const nextStatus = records.length === 0 ? 'settled' : 'settling';
-    await writeConfigObject(env, master.spreadsheetId, {
-      ...state.config,
+    const nextStatus: PartyStatus = records.length === 0 ? 'settled' : 'settling';
+    const nextConfigPayload = {
+      ...parseConfigPayload(party),
       status: nextStatus,
       settlementMode: mode,
       updatedAt: now,
-    });
+    };
 
-    await updateMasterParty(env, {
-      ...master,
-      status: nextStatus,
-      updatedAt: now,
-    });
-
-    const refreshed = await loadPartyState(
+    await replaceSettlementsAndLockInDb(
       env,
-      {
-        ...master,
-        status: nextStatus,
-        updatedAt: now,
-      },
-      `google:${host.sub}`,
+      party.party_code,
+      records,
+      nextStatus,
+      nextConfigPayload,
+      now,
     );
+
+    const refreshedPartyRow = {
+      ...party,
+      status: nextStatus,
+      config_payload: JSON.stringify(nextConfigPayload),
+      updated_at: now,
+    };
+    const refreshed = await loadPartyState(env, refreshedPartyRow, `google:${host.sub}`);
     return jsonResponse({ state: sanitizePartyStateForClient(refreshed, `google:${host.sub}`) });
   } catch (err) {
     return serverErrorResponse('POST /api/parties/:code/settlements', err, 'Failed to finalize settlements');

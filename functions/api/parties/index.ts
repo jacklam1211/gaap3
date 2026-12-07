@@ -1,14 +1,11 @@
-import { extractSpreadsheetId } from '../../../shared/spreadsheetId';
-import type { DateMode, Member, PartyConfig } from '../../../shared/types';
+import type { DateMode, Member, PartyConfig, PartyState } from '../../../shared/types';
 import { generateId, generatePartyCode, hashPasscode, pickAvatarColor } from '../_lib/crypto';
-import { verifyHostIdToken, verifyHostOwnsSpreadsheet } from '../_lib/googleAuth';
 import {
-  appendMasterParty,
-  initializePartySpreadsheet,
-  listMasterParties,
-  loadPartyState,
+  createPartyInDb,
+  partyCodeExists,
   sanitizePartyStateForClient,
-} from '../_lib/sheets';
+} from '../_lib/db';
+import { verifyHostIdToken } from '../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../_lib/types';
 import {
   isValidCalendarDate,
@@ -20,8 +17,6 @@ import {
 } from '../_lib/validation';
 
 interface CreatePartyBody {
-  spreadsheetId: string;
-  driveAccessToken?: string;
   title: string;
   description?: string;
   dateMode: DateMode;
@@ -47,17 +42,12 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
     return errorResponse('Invalid JSON body', 400);
   }
 
-  const rawSpreadsheetId = typeof body.spreadsheetId === 'string' ? body.spreadsheetId.trim() : '';
-  const spreadsheetId = extractSpreadsheetId(rawSpreadsheetId);
   const trimmedTitle = typeof body.title === 'string' ? body.title.trim() : '';
-  if (!spreadsheetId || spreadsheetId !== rawSpreadsheetId || !trimmedTitle) {
-    return errorResponse('Valid spreadsheetId and title are required', 400);
+  if (!trimmedTitle) {
+    return errorResponse('Party title is required', 400);
   }
   if (trimmedTitle.length > MAX_TITLE_LEN) {
     return errorResponse(`Title must be at most ${MAX_TITLE_LEN} characters`, 400);
-  }
-  if (spreadsheetId === env.MASTER_SPREADSHEET_ID) {
-    return errorResponse('Invalid spreadsheetId', 400);
   }
 
   const trimmedDesc = typeof body.description === 'string' ? body.description.trim() : '';
@@ -77,14 +67,27 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const dateMode: DateMode =
     body.dateMode === 'range' || body.dateMode === 'confirmed' ? body.dateMode : 'single';
   const candidateStartDate =
-    dateMode === 'confirmed' ? '' : (typeof body.candidateStartDate === 'string' ? body.candidateStartDate.trim() : '');
+    dateMode === 'confirmed'
+      ? ''
+      : typeof body.candidateStartDate === 'string'
+        ? body.candidateStartDate.trim()
+        : '';
   const candidateEndDate =
-    dateMode === 'confirmed' ? '' : (typeof body.candidateEndDate === 'string' ? body.candidateEndDate.trim() : '');
+    dateMode === 'confirmed'
+      ? ''
+      : typeof body.candidateEndDate === 'string'
+        ? body.candidateEndDate.trim()
+        : '';
   const confirmedStartDate =
-    dateMode === 'confirmed' ? (typeof body.confirmedStartDate === 'string' ? body.confirmedStartDate.trim() : '') : '';
+    dateMode === 'confirmed'
+      ? typeof body.confirmedStartDate === 'string'
+        ? body.confirmedStartDate.trim()
+        : ''
+      : '';
   const confirmedEndDate =
     dateMode === 'confirmed'
-      ? (typeof body.confirmedEndDate === 'string' ? body.confirmedEndDate.trim() : '') || confirmedStartDate
+      ? (typeof body.confirmedEndDate === 'string' ? body.confirmedEndDate.trim() : '') ||
+        confirmedStartDate
       : '';
 
   if (
@@ -102,15 +105,6 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   }
   const targetDurationDays = dateMode === 'range' ? Math.round(rawDuration) : 0;
 
-  const driveAccessToken = typeof body.driveAccessToken === 'string' ? body.driveAccessToken.trim() : '';
-  if (!driveAccessToken) {
-    return errorResponse('Google Drive authorization token is required', 401);
-  }
-  const ownerCheck = await verifyHostOwnsSpreadsheet(driveAccessToken, spreadsheetId, host.email);
-  if (!ownerCheck.ok) {
-    return errorResponse(ownerCheck.error, ownerCheck.status);
-  }
-
   const now = new Date().toISOString();
   const hostMemberId = generateId('mem');
   const status = dateMode === 'confirmed' ? 'active' : 'planning';
@@ -119,91 +113,78 @@ export const onRequestPost: PagesFunction<Env> = async ({ request, env }) => {
   const safeDesc = sanitizeSpreadsheetText(trimmedDesc);
   const safeHostName = sanitizeSpreadsheetText(host.name || 'Host');
 
-  const config: PartyConfig = {
-    partyCode: '',
-    title: safeTitle,
-    description: safeDesc,
-    hostSub: host.sub,
-    hostMemberId,
-    status,
-    dateMode,
-    candidateStartDate,
-    candidateEndDate,
-    targetDurationDays,
-    confirmedStartDate,
-    confirmedEndDate,
-    baseCurrency,
-    settlementMode: 'simplified',
-    createdAt: now,
-    updatedAt: now,
-  };
-
-  const hostMember: Member = {
-    memberId: hostMemberId,
-    displayName: safeHostName,
-    isHost: true,
-    avatarColor: pickAvatarColor(0),
-    joinedAt: now,
-    isActive: true,
-  };
-
   const passcodeHash = trimmedPasscode ? await hashPasscode(trimmedPasscode) : '';
 
   try {
-    const existing = await listMasterParties(env);
-    if (existing.some((p) => p.spreadsheetId === spreadsheetId)) {
-      return errorResponse('This spreadsheet is already registered to a party', 409);
-    }
-    const existingCodes = new Set(existing.map((p) => p.partyCode.toUpperCase()));
-
     let partyCode = generatePartyCode(8);
-    while (existingCodes.has(partyCode)) {
+    let attempts = 0;
+    while (await partyCodeExists(env, partyCode)) {
+      attempts++;
+      if (attempts > 10) {
+        throw new Error('Unable to allocate unique party code');
+      }
       partyCode = generatePartyCode(8);
     }
-    config.partyCode = partyCode;
 
-    await initializePartySpreadsheet(env, spreadsheetId, config, hostMember);
-    await appendMasterParty(env, {
+    const config: PartyConfig = {
       partyCode,
-      spreadsheetId,
-      title: config.title,
+      title: safeTitle,
+      description: safeDesc,
       hostSub: host.sub,
-      hostName: safeHostName,
-      hostEmail: host.email,
-      status: config.status,
-      dateMode: config.dateMode,
-      baseCurrency: config.baseCurrency,
-      passcodeHash,
-      memberCount: 1,
+      hostMemberId,
+      status,
+      dateMode,
+      candidateStartDate,
+      candidateEndDate,
+      targetDurationDays,
+      confirmedStartDate,
+      confirmedEndDate,
+      baseCurrency,
+      settlementMode: 'simplified',
       createdAt: now,
       updatedAt: now,
+    };
+
+    const hostMember: Member = {
+      memberId: hostMemberId,
+      displayName: safeHostName,
+      isHost: true,
+      avatarColor: pickAvatarColor(0),
+      joinedAt: now,
+      isActive: true,
+      authMode: 'google',
+    };
+
+    await createPartyInDb(env, {
+      partyCode,
+      hostSub: host.sub,
+      status,
+      passcodeHash,
+      configPayload: {
+        ...config,
+        hostName: safeHostName,
+        hostEmail: host.email,
+      },
+      hostMember,
+      now,
     });
 
-    const state = await loadPartyState(env, {
-      rowIndex: 0,
-      partyCode,
-      spreadsheetId,
-      title: config.title,
-      hostSub: host.sub,
+    const initialState: PartyState = {
+      hasPasscode: Boolean(passcodeHash),
       hostName: safeHostName,
-      hostEmail: host.email,
-      status: config.status,
-      dateMode: config.dateMode,
-      baseCurrency: config.baseCurrency,
-      passcodeHash,
-      memberCount: 1,
-      createdAt: now,
-      updatedAt: now,
-    }, `google:${host.sub}`);
+      currentMemberId: hostMemberId,
+      config,
+      members: [hostMember],
+      availability: [],
+      expenses: [],
+      settlements: [],
+    };
 
     return jsonResponse(
-      { partyCode, state: sanitizePartyStateForClient(state, `google:${host.sub}`) },
+      { partyCode, state: sanitizePartyStateForClient(initialState, `google:${host.sub}`) },
       201,
     );
   } catch (err) {
-    if ((err as { status?: number }).status === 409) {
-      return errorResponse('Spreadsheet is already initialized', 409);
-    }
-    return serverErrorResponse('POST /api/parties', err, 'Failed to initialize Party Spreadsheet');
+    return serverErrorResponse('POST /api/parties', err, 'Failed to create party');
   }
 };

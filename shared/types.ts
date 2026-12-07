@@ -26,7 +26,6 @@ export interface PartyConfig {
 
 export interface PartySummary {
   partyCode: string;
-  spreadsheetId: string;
   title: string;
   hostSub: string;
   hostName: string;
@@ -92,7 +91,6 @@ export interface SettlementRecord {
 }
 
 export interface PartyState {
-  spreadsheetId: string;
   isHost?: boolean;
   hasPasscode: boolean;
   hostName: string;
@@ -150,7 +148,6 @@ export interface ComputedTransfer {
 
 export interface PublicConfig {
   googleClientId: string;
-  serviceAccountEmail: string;
   supportedCurrencies: string[];
 }
 

@@ -23,12 +23,12 @@ describe('buildPartyIcs', () => {
       updatedAt: '',
     };
 
-    const ics = buildPartyIcs(config, 'https://lets-party.pages.dev/p/TOKYO26');
+    const ics = buildPartyIcs(config, 'https://gaap3.pages.dev/p/TOKYO26');
     expect(ics).toContain('BEGIN:VCALENDAR');
     expect(ics).toContain('DTSTART;VALUE=DATE:20261230');
     expect(ics).toContain('DTEND;VALUE=DATE:20270101');
     expect(ics).toContain('SUMMARY:Tokyo\\, BBQ\\; Night');
-    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\ngaap3: https://lets-party.pages.dev/p/TOKYO26');
+    expect(ics).toContain('DESCRIPTION:Line 1\\nLine 2\\ngaap3: https://gaap3.pages.dev/p/TOKYO26');
     expect(ics).toContain('END:VCALENDAR');
   });
 });

@@ -1,8 +1,6 @@
 export interface Env {
+  DB: D1Database;
   GOOGLE_CLIENT_ID: string;
-  GOOGLE_SA_EMAIL: string;
-  GOOGLE_SA_PRIVATE_KEY: string;
-  MASTER_SPREADSHEET_ID: string;
 }
 
 export function jsonResponse(data: unknown, status = 200, extraHeaders?: Record<string, string>): Response {

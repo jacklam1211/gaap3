@@ -128,7 +128,6 @@ describe('penny-exact splitting & multi-currency conversion', () => {
 describe('formatWhatsAppSummary', () => {
   it('formats English and Traditional Chinese summaries cleanly', () => {
     const state: PartyState = {
-      spreadsheetId: 'sheet1',
       hasPasscode: false,
       hostName: 'Alice',
       config: {
@@ -178,12 +177,12 @@ describe('formatWhatsAppSummary', () => {
       ],
     };
 
-    const en = formatWhatsAppSummary(state, 'simplified', 'en', 'https://letsparty.pages.dev/p/BBQ999');
+    const en = formatWhatsAppSummary(state, 'simplified', 'en', 'https://gaap3.pages.dev/p/BBQ999');
     expect(en).toContain('Rooftop BBQ');
     expect(en).toContain('Carol → Alice: HK$13.00 [Paid ✅]');
     expect(en).toContain('Bob → Alice: HK$4.00 [Pending]');
 
-    const zh = formatWhatsAppSummary(state, 'simplified', 'zh-TW', 'https://letsparty.pages.dev/p/BBQ999');
+    const zh = formatWhatsAppSummary(state, 'simplified', 'zh-TW', 'https://gaap3.pages.dev/p/BBQ999');
     expect(zh).toContain('結算方案（簡化轉帳）');
     expect(zh).toContain('Carol → Alice: HK$13.00 [已付款 ✅]');
   });

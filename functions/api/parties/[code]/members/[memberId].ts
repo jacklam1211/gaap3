@@ -1,10 +1,9 @@
-import { verifyHostIdToken } from '../../../_lib/googleAuth';
 import {
-  getValues,
-  lookupMasterParty,
-  updateMasterParty,
-  updateRange,
-} from '../../../_lib/sheets';
+  deactivateMemberInDb,
+  getPartyByCode,
+  listPartyMembers,
+} from '../../../_lib/db';
+import { verifyHostIdToken } from '../../../_lib/googleAuth';
 import { errorResponse, jsonResponse, serverErrorResponse, type Env } from '../../../_lib/types';
 
 export const onRequestDelete: PagesFunction<Env, 'code' | 'memberId'> = async ({
@@ -21,32 +20,33 @@ export const onRequestDelete: PagesFunction<Env, 'code' | 'memberId'> = async ({
   }
 
   try {
-    const master = await lookupMasterParty(env, code, true);
-    if (!master) {
+    const party = await getPartyByCode(env, code);
+    if (!party) {
       return errorResponse('Party not found', 404);
     }
-    if (master.hostSub !== host.sub) {
+    if (party.host_sub !== host.sub) {
       return errorResponse('Only the Host can remove members', 403);
     }
 
-    const rows = await getValues(env, master.spreadsheetId, 'Members!A2:F');
-    const idx = rows.findIndex((r) => r[0] === memberId);
-    if (idx < 0) {
+    const rows = await listPartyMembers(env, party.party_code);
+    const target = rows.find((r) => r.member_id === memberId);
+    if (!target) {
       return errorResponse('Member not found', 404);
     }
-    const targetRow = rows[idx];
-    if (targetRow[2] === 'true') {
+    if (Boolean(target.is_host)) {
       return errorResponse('Cannot remove the party Host', 400);
     }
 
-    const rowIndex = idx + 2;
-    await updateRange(env, master.spreadsheetId, `Members!F${rowIndex}:F${rowIndex}`, [['false']]);
-    const activeCount = rows.filter((r, i) => i !== idx && Boolean(r[0]) && r[5] !== 'false').length;
-    await updateMasterParty(env, {
-      ...master,
-      memberCount: activeCount,
-      updatedAt: new Date().toISOString(),
-    });
+    const activeCount = rows.filter(
+      (r) => r.member_id !== memberId && Boolean(r.is_active),
+    ).length;
+    await deactivateMemberInDb(
+      env,
+      party.party_code,
+      memberId,
+      activeCount,
+      new Date().toISOString(),
+    );
 
     return jsonResponse({ removed: true, memberId });
   } catch (err) {

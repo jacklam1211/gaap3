@@ -1,8 +1,7 @@
 import { useState } from 'react';
-import { ExternalLink, Trash2, X } from 'lucide-react';
+import { Trash2, X } from 'lucide-react';
 import type { PartyState } from '@shared/types';
 import { useI18n } from '@/i18n';
-import { IS_MOCK_MODE } from '@/services/apiClient';
 import { DeletePartyConfirmModal } from './DeletePartyConfirmModal';
 
 interface HostControlsModalProps {
@@ -72,18 +71,6 @@ export function HostControlsModal({
             <X className="h-5 w-5" />
           </button>
         </div>
-
-        {!IS_MOCK_MODE && state.spreadsheetId && (
-          <a
-            href={`https://docs.google.com/spreadsheets/d/${state.spreadsheetId}`}
-            target="_blank"
-            rel="noreferrer"
-            className="tap-pop flex items-center justify-between rounded-2xl border border-[#C1E9DF] bg-[#EAF7F4] px-4 py-3 text-sm font-extrabold text-[#1E5E52] hover:bg-[#D7F0E9]"
-          >
-            <span>{t('openGoogleSheet')}</span>
-            <ExternalLink className="h-4 w-4" />
-          </a>
-        )}
 
         <form onSubmit={handleSave} className="space-y-3">
           <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#5C6B7F]">
